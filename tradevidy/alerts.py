@@ -13,11 +13,6 @@ from .models import Signal
 
 logger = logging.getLogger(__name__)
 
-DISCLAIMER = (
-    "Not financial advice. Crypto is volatile and you can lose money. "
-    "This is an automated rules-based research signal."
-)
-
 
 class TelegramAlerter:
     def __init__(
@@ -49,8 +44,6 @@ class TelegramAlerter:
                 f"Price: {signal.close:,.6f}",
                 f"Score: {signal.score:+d}/5",
                 f"Votes: {format_votes(signal.votes)}",
-                "",
-                DISCLAIMER,
             ]
         )
 

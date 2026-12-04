@@ -10,6 +10,10 @@ on:
         description: Trigger source
         required: false
         default: manual
+      send_test_alert:
+        description: Send one TEST alert to Telegram (true/false)
+        required: false
+        default: "false"
 
 permissions:
   contents: read
@@ -32,6 +36,13 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements.txt
+
+      - name: Telegram delivery test
+        if: ${{ github.event.inputs.send_test_alert == 'true' }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python scripts/test_telegram_alert.py
 
       - name: Run engine (cloud mode)
         env:
