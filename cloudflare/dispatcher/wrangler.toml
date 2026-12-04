@@ -1,0 +1,18 @@
+name = "tradevidy-dispatcher"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# A single fallback cron at :37, after GitHub's :17 primary. The dispatch
+# function checks the last processed candle and returns "fresh" if the primary
+# already ran, so this costs no runner minutes in the normal case.
+[triggers]
+crons = ["37 * * * *"]
+
+[observability]
+enabled = true
+
+# Non-secret defaults. Secrets are set with `wrangler secret put`.
+[vars]
+DEFAULT_TIMEFRAME = "1h"
+GITHUB_WORKFLOW = "engine.yml"
+GITHUB_REF = "main"

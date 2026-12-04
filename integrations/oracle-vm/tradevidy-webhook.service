@@ -1,0 +1,21 @@
+[Unit]
+Description=TradeVidy webhook executor (dispatch Edge Function target)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tradevidy
+Group=tradevidy
+WorkingDirectory=/opt/tradevidy
+EnvironmentFile=/opt/tradevidy/.env
+Environment=TRADEVIDY_CLOUD=true
+Environment=TRADEVIDY_DB_PATH=:memory:
+Environment=TRADEVIDY_PLATFORM=oracle-vm-webhook
+ExecStart=/opt/tradevidy/.venv/bin/python scripts/webhook_server.py --port 8080
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

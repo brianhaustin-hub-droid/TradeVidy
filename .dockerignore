@@ -1,0 +1,14 @@
+.git
+.venv
+__pycache__
+*.pyc
+.env
+data
+*.db
+*.db-wal
+*.db-shm
+.pytest_cache
+cloudflare
+supabase
+integrations
+.github

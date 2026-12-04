@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the TradeVidy engine every hour
+
+[Timer]
+OnCalendar=*-*-* *:17:00
+Persistent=true
+RandomizedDelaySec=120
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

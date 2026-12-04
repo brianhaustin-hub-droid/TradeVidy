@@ -1,0 +1,1 @@
+"""TradeVidy test package."""

@@ -1,0 +1,55 @@
+# Render blueprint: a paid cron job (most reliable) plus a free web service
+# that exposes the webhook executor.
+#
+# Render cron jobs are not on the free plan. The web service is free but sleeps
+# after idle time, so it is a secondary executor, not the primary one.
+#
+# Docs: https://render.com/docs/cronjobs
+
+services:
+  - type: cron
+    name: tradevidy-engine
+    runtime: python
+    schedule: "17 * * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m tradevidy.engine --once
+    envVars:
+      - key: TRADEVIDY_CLOUD
+        value: "true"
+      - key: TRADEVIDY_PLATFORM
+        value: render-cron
+      - key: TRADEVIDY_DB_PATH
+        value: ":memory:"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+
+  - type: web
+    name: tradevidy-webhook
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python scripts/webhook_server.py --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: TRADEVIDY_CLOUD
+        value: "true"
+      - key: TRADEVIDY_PLATFORM
+        value: render-webhook
+      - key: TRADEVIDY_DB_PATH
+        value: ":memory:"
+      - key: TRIGGER_TOKEN
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false

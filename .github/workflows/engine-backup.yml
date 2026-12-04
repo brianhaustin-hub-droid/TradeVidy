@@ -1,0 +1,51 @@
+name: TradeVidy Engine (backup)
+
+# A second, independent GitHub schedule. If the primary job is delayed or
+# dropped, this one still runs. The Postgres lock + checkpoints make it a
+# no-op when the primary already processed the candle.
+
+on:
+  schedule:
+    - cron: "47 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: Trigger source
+        required: false
+        default: manual
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tradevidy-engine
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run engine (cloud mode)
+        env:
+          TRADEVIDY_CLOUD: "true"
+          TRADEVIDY_PLATFORM: github-backup
+          TRADEVIDY_DB_PATH: ":memory:"
+          TRADEVIDY_SYMBOLS: ${{ vars.TRADEVIDY_SYMBOLS || 'BTC/USDT,ETH/USDT,SOL/USDT,LINK/USDT,AVAX/USDT' }}
+          TRADEVIDY_TIMEFRAME: ${{ vars.TRADEVIDY_TIMEFRAME || '1h' }}
+          TRADEVIDY_CONSENSUS_MODE: ${{ vars.TRADEVIDY_CONSENSUS_MODE || 'four_of_five' }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python -m tradevidy.engine --once

@@ -1,0 +1,39 @@
+# Fly.io machine for the TradeVidy webhook executor.
+#
+# Deploy:
+#   fly launch --no-deploy --copy-config
+#   fly secrets set SUPABASE_URL=... SUPABASE_SECRET_KEY=... \
+#     TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=... TRIGGER_TOKEN=...
+#   fly deploy
+#
+# Hourly one-shot alternative (no always-on machine):
+#   fly machine run . --schedule hourly --entrypoint python \
+#     -m tradevidy.engine --once
+#
+# Fly is not free anymore, but it is cheap and reliable as a fallback executor.
+
+app = "tradevidy-webhook"
+primary_region = "jnb"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  TRADEVIDY_CLOUD = "true"
+  TRADEVIDY_DB_PATH = ":memory:"
+  TRADEVIDY_PLATFORM = "fly-webhook"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+
+[processes]
+  app = "python scripts/webhook_server.py --port 8080"

@@ -1,0 +1,8 @@
+# Supabase CLI project config for TradeVidy.
+# The dispatch function is called by external schedulers, so JWT verification
+# is disabled and a dedicated TRIGGER_TOKEN is checked inside the function.
+
+project_id = "ckofcnjgojythzgutyqp"
+
+[functions.dispatch]
+verify_jwt = false

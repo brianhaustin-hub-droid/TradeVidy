@@ -1,0 +1,18 @@
+[Unit]
+Description=TradeVidy signal engine (cloud mode, one shot)
+Documentation=https://github.com/your-org/tradevidy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tradevidy
+Group=tradevidy
+WorkingDirectory=/opt/tradevidy
+EnvironmentFile=/opt/tradevidy/.env
+Environment=TRADEVIDY_CLOUD=true
+Environment=TRADEVIDY_DB_PATH=:memory:
+Environment=TRADEVIDY_PLATFORM=oracle-vm
+ExecStart=/opt/tradevidy/.venv/bin/python -m tradevidy.engine --once
+TimeoutStartSec=900
+Nice=10
