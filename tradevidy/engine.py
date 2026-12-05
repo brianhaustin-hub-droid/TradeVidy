@@ -25,6 +25,7 @@ from typing import List, Optional, Sequence, Tuple
 import pandas as pd
 
 from .alerts import TelegramAlerter
+from .charts import render_signal_chart
 from .config import Settings, parse_symbols, safe_platform_name
 from .consensus import compute_votes, decide, format_votes, score_votes
 from .data import TIMEFRAME_MS, DataError, fetch_ohlcv, timeframe_ms
@@ -114,7 +115,22 @@ class Engine:
             logger.info("Telegram not configured; alert skipped for %s", signal.symbol)
             return True
 
-        ok, error = self.alerter.send_signal(signal)
+        chart = None
+        try:
+            candles = self.storage.get_recent_candles(
+                signal.symbol, signal.timeframe, limit=140
+            )
+            chart = render_signal_chart(
+                candles,
+                symbol=signal.symbol,
+                timeframe=signal.timeframe,
+                signal=signal.signal,
+                score=signal.score,
+            )
+        except Exception:  # noqa: BLE001 - a chart must never block an alert
+            logger.exception("Could not render chart for %s", signal.symbol)
+
+        ok, error = self.alerter.send_signal(signal, chart=chart)
         record = AlertRecord(
             id=make_alert_id(signal.id, channel),
             signal_id=signal.id,

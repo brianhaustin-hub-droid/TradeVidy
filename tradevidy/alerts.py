@@ -8,10 +8,19 @@ from typing import Optional, Tuple
 
 import requests
 
-from .consensus import format_votes
 from .models import Signal
 
 logger = logging.getLogger(__name__)
+
+SIGNAL_EMOJI = {"LONG": "🟢", "SHORT": "🔴", "NONE": "⚪"}
+VOTE_EMOJI = {1: "🟢", 0: "⚪", -1: "🔴"}
+VOTE_LABELS = {
+    "rsi": "RSI",
+    "stochrsi": "StochRSI",
+    "macd": "MACD",
+    "bollinger": "Bollinger",
+    "obv": "OBV",
+}
 
 
 class TelegramAlerter:
@@ -36,24 +45,61 @@ class TelegramAlerter:
         candle_time = datetime.fromtimestamp(
             signal.candle_ts / 1000, tz=timezone.utc
         ).strftime("%Y-%m-%d %H:%M UTC")
+        emoji = SIGNAL_EMOJI.get(signal.signal, "⚪")
+        votes = "  ".join(
+            f"{VOTE_EMOJI.get(int(value), '⚪')} {VOTE_LABELS.get(key, key.title())}"
+            for key, value in signal.votes.items()
+        )
         return "\n".join(
             [
-                f"TradeVidy | {signal.signal}",
-                f"{signal.symbol} | {signal.timeframe}",
-                f"Closed candle: {candle_time}",
-                f"Price: {signal.close:,.6f}",
-                f"Score: {signal.score:+d}/5",
-                f"Votes: {format_votes(signal.votes)}",
+                f"{emoji} TradeVidy · {signal.signal}",
+                f"📊 {signal.symbol} · {signal.timeframe}",
+                "",
+                f"🕯 Candle: {candle_time}",
+                f"💵 Close: {signal.close:,.6f}",
+                f"🎯 Score: {signal.score:+d}/5 · {signal.consensus_mode}",
+                "",
+                f"📈 Votes: {votes}",
             ]
         )
 
-    def send_signal(self, signal: Signal) -> Tuple[bool, Optional[str]]:
+    def send_signal(
+        self, signal: Signal, chart: Optional[bytes] = None
+    ) -> Tuple[bool, Optional[str]]:
         if not self.enabled:
             return False, "telegram not configured"
         text = self.format_signal(signal)
         if self.dry_run:
             logger.info("DRY RUN Telegram alert:\n%s", text)
             return True, "dry-run"
+
+        if chart:
+            url = f"https://api.telegram.org/bot{self.bot_token}/sendPhoto"
+            try:
+                response = requests.post(
+                    url,
+                    data={"chat_id": self.chat_id, "caption": text},
+                    files={"photo": ("chart.png", chart, "image/png")},
+                    timeout=self.timeout,
+                )
+                if response.status_code == 200:
+                    body = response.json() if response.content else {}
+                    if body.get("ok", True):
+                        logger.info(
+                            "Telegram chart alert sent for %s %s",
+                            signal.symbol,
+                            signal.signal,
+                        )
+                        return True, None
+                    logger.warning(
+                        "Chart alert rejected (%s); falling back to text", str(body)[:200]
+                    )
+                else:
+                    logger.warning(
+                        "Chart alert HTTP %s; falling back to text", response.status_code
+                    )
+            except requests.RequestException as exc:
+                logger.warning("Chart alert failed (%s); falling back to text", exc)
 
         url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
         payload = {
