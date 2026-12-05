@@ -13,3 +13,4 @@ node_modules/
 .wrangler/
 supabase/.temp/
 dashboard.html
+sample_chart.png
