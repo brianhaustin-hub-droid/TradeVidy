@@ -49,6 +49,13 @@ chart data: two implementations drift, and then the chart and the alert
 disagree about the same candle. The chart draws markers from
 `public.signals`.
 
+### One signal engine for every discovered market
+
+The dynamic universe is not a Binance-only list grown incrementally. It is a
+registry of exchange-specific instruments discovered from public endpoints and
+handed to the *same* indicator pipeline. Markets that cannot be analysed fall
+back to the configured static pairs rather than receiving a weaker engine.
+
 ### Static frontend, no always-on server (stage 1)
 
 The original requirement is that nothing depends on the user's PC. A FastAPI

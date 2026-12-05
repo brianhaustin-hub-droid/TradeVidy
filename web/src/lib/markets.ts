@@ -108,4 +108,10 @@ export const EXCHANGE_LABEL: Record<string, string> = {
   binance: "Binance",
   okx: "OKX",
   coinbase: "Coinbase",
+  bybit: "Bybit",
+  kraken: "Kraken",
+  kucoin: "KuCoin",
+  mexc: "MEXC",
+  htx: "HTX",
+  bitget: "Bitget",
 };

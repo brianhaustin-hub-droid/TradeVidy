@@ -54,7 +54,7 @@ jobs:
           TRADEVIDY_UNIVERSE: ${{ vars.TRADEVIDY_UNIVERSE || 'dynamic' }}
           TRADEVIDY_MAX_MARKETS: ${{ vars.TRADEVIDY_MAX_MARKETS || '40' }}
           TRADEVIDY_QUOTES: ${{ vars.TRADEVIDY_QUOTES || 'USDT,USDC,USD' }}
-          TRADEVIDY_EXCHANGES: ${{ vars.TRADEVIDY_EXCHANGES || 'binance,okx,coinbase' }}
+          TRADEVIDY_EXCHANGES: ${{ vars.TRADEVIDY_EXCHANGES || 'binance,okx,coinbase,bybit,kraken,kucoin,mexc' }}
           TRADEVIDY_MIN_QUOTE_VOLUME: ${{ vars.TRADEVIDY_MIN_QUOTE_VOLUME || '1000000' }}
           TRADEVIDY_SYMBOLS: ${{ vars.TRADEVIDY_SYMBOLS }}
           TRADEVIDY_TIMEFRAME: ${{ vars.TRADEVIDY_TIMEFRAME || '1h' }}

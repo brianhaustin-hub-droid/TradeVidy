@@ -26,6 +26,12 @@ logger = logging.getLogger(__name__)
 COINBASE_URL = "https://api.exchange.coinbase.com"
 COINBASE_GRANULARITIES = {60, 300, 900, 3600, 21600, 86400}
 OKX_URL = "https://www.okx.com"
+BYBIT_URL = "https://api.bybit.com"
+KRAKEN_URL = "https://api.kraken.com"
+KUCOIN_URL = "https://api.kucoin.com"
+HTX_URL = "https://api.htx.com"
+MEXC_URL = "https://api.mexc.com"
+BITGET_URL = "https://api.bitget.com"
 
 # OKX uses a different bar token format (uppercase H/D/W).
 OKX_BARS: Dict[str, str] = {
@@ -321,6 +327,480 @@ def _fetch_okx(
     return candles[-limit:] if limit else candles
 
 
+# ---------------------------------------------------------------------------
+# Additional public spot exchanges: Bybit, Kraken, KuCoin, HTX, MEXC
+# ---------------------------------------------------------------------------
+
+_BYBIT_INTERVAL_MINUTES: Dict[str, int] = {
+    "1m": 1,
+    "3m": 3,
+    "5m": 5,
+    "15m": 15,
+    "30m": 30,
+    "1h": 60,
+    "4h": 240,
+}
+
+_KUCOIN_TYPES: Dict[str, str] = {
+    "1m": "1min",
+    "3m": "3min",
+    "5m": "5min",
+    "15m": "15min",
+    "30m": "30min",
+    "1h": "1hour",
+    "2h": "2hour",
+    "4h": "4hour",
+    "6h": "6hour",
+    "8h": "8hour",
+    "12h": "12hour",
+    "1d": "1day",
+    "1w": "1week",
+    "1mo": "1month",
+}
+
+_KUCOIN_MINUTES: Dict[str, int] = {
+    "1m": 1,
+    "3m": 3,
+    "5m": 5,
+    "15m": 15,
+    "30m": 30,
+    "1h": 60,
+    "2h": 120,
+    "4h": 240,
+    "6h": 360,
+    "8h": 480,
+    "12h": 720,
+    "1d": 1440,
+    "1w": 10080,
+    "1mo": 43200,
+}
+
+_KRAKEN_INTERVAL_MINUTES: Dict[str, int] = {
+    "1m": 1,
+    "5m": 5,
+    "15m": 15,
+    "30m": 30,
+    "1h": 60,
+    "4h": 240,
+    "1d": 1440,
+}
+
+_HTX_PERIODS: Dict[str, str] = {
+    "1m": "1min",
+    "5m": "5min",
+    "15m": "15min",
+    "30m": "30min",
+    "1h": "60min",
+    "4h": "4hour",
+    "1d": "1day",
+    "1w": "1week",
+    "1mo": "1mon",
+}
+
+_HTX_MINUTES: Dict[str, int] = {
+    "1m": 1,
+    "5m": 5,
+    "15m": 15,
+    "30m": 30,
+    "1h": 60,
+    "4h": 240,
+    "1d": 1440,
+    "1w": 10080,
+    "1mo": 43200,
+}
+
+_MEXC_INTERVALS: Dict[str, str] = {
+    "1m": "1m",
+    "5m": "5m",
+    "15m": "15m",
+    "30m": "30m",
+    "60m": "60m",
+    "1h": "60m",
+    "4h": "4h",
+    "1d": "1d",
+    "1w": "1W",
+}
+
+_MEXC_MINUTES: Dict[str, int] = {
+    "1m": 60_000,
+    "5m": 300_000,
+    "15m": 900_000,
+    "30m": 1_800_000,
+    "60m": 3_600_000,
+    "1h": 3_600_000,
+    "4h": 14_400_000,
+    "1d": 86_400_000,
+    "1w": 604_800_000,
+}
+
+_BITGET_GRANULARITY: Dict[str, str] = {
+    "1m": "1min",
+    "3m": "3min",
+    "5m": "5min",
+    "15m": "15min",
+    "30m": "30min",
+    "1h": "1h",
+    "4h": "4h",
+    "6h": "6h",
+    "12h": "12h",
+    "1d": "1day",
+    "3d": "3day",
+    "1w": "1week",
+    "1M": "1M",
+}
+
+_BITGET_MINUTES: Dict[str, int] = {
+    "1m": 1,
+    "3m": 3,
+    "5m": 5,
+    "15m": 15,
+    "30m": 30,
+    "1h": 60,
+    "4h": 240,
+    "6h": 360,
+    "12h": 720,
+    "1d": 1440,
+    "3d": 4320,
+    "1w": 10080,
+    "1M": 43200,
+}
+
+
+def _fetch_bybit(
+    market: Market,
+    timeframe: str,
+    limit: int,
+    timeout: int,
+) -> List[Candle]:
+    """Fetch closed spot candles from the Bybit public kline endpoint."""
+    interval_minutes = _BYBIT_INTERVAL_MINUTES.get(timeframe)
+    if interval_minutes is None:
+        raise DataError(f"Bybit does not support {timeframe} bars")
+    interval_ms = interval_minutes * 60_000
+    response = requests.get(
+        f"{BYBIT_URL}/v5/market/kline",
+        params={
+            "category": "spot",
+            "symbol": market.instrument_id,
+            "interval": str(interval_minutes),
+            "limit": min(max(limit, 1), 1000),
+        },
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if int(payload.get("retCode") or 0) != 0:
+        raise DataError(f"Bybit error for {market.instrument_id}: {payload.get('retMsg')}")
+    result = payload.get("result") or []
+    if isinstance(result, dict):
+        result = result.get("list") or []
+    now_ms = int(time.time() * 1000)
+    by_timestamp: Dict[int, Candle] = {}
+    for item in result:
+        if isinstance(item, dict):
+            open_time = int(item.get("open_time") or 0)
+            open_p = float(item.get("open") or 0)
+            high = float(item.get("high") or 0)
+            low = float(item.get("low") or 0)
+            close = float(item.get("close") or 0)
+            volume = float(item.get("volume") or 0)
+        elif isinstance(item, (list, tuple)) and len(item) >= 6:
+            open_time = int(item[0])
+            open_p = float(item[1])
+            high = float(item[2])
+            low = float(item[3])
+            close = float(item[4])
+            volume = float(item[5])
+        else:
+            continue
+        if now_ms < open_time + interval_ms:
+            continue
+        candle = Candle(
+            symbol=market.symbol,
+            timeframe=timeframe,
+            timestamp=open_time,
+            open=open_p,
+            high=high,
+            low=low,
+            close=close,
+            volume=volume,
+            exchange="bybit",
+            market_type=market.market_type,
+            instrument_id=market.instrument_id,
+            source="bybit",
+            fetched_at=_iso_from_ms(now_ms),
+        )
+        if _validate_candle(candle):
+            by_timestamp[open_time] = candle
+    candles = [by_timestamp[key] for key in sorted(by_timestamp)]
+    return candles[-limit:] if limit else candles
+
+
+def _fetch_kraken(
+    market: Market,
+    timeframe: str,
+    limit: int,
+    timeout: int,
+) -> List[Candle]:
+    """Fetch closed spot candles from the Kraken public OHLC endpoint."""
+    interval_minutes = _KRAKEN_INTERVAL_MINUTES.get(timeframe)
+    if interval_minutes is None:
+        raise DataError(f"Kraken does not support {timeframe} bars")
+    interval_ms = interval_minutes * 60_000
+    now_ms = int(time.time() * 1000)
+    since_s = max(int((now_ms - limit * interval_ms) / 1000), 1)
+    response = requests.get(
+        f"{KRAKEN_URL}/0/public/OHLC",
+        params={"pair": market.instrument_id, "interval": interval_minutes, "since": since_s},
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if payload.get("error"):
+        raise DataError(f"Kraken error for {market.instrument_id}: {payload.get('error')}")
+    result = payload.get("result") or {}
+    rows = result.get(market.instrument_id) or result.get(market.symbol.replace("/", "")) or []
+    if not isinstance(rows, list):
+        rows = []
+    by_timestamp: Dict[int, Candle] = {}
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 5:
+            continue
+        open_time = int(row[0]) * 1000  # Kraken reports seconds; Candle wants ms
+        if now_ms < open_time + interval_ms:
+            continue
+        candle = Candle(
+            symbol=market.symbol,
+            timeframe=timeframe,
+            timestamp=open_time,
+            open=float(row[1]),
+            high=float(row[2]),
+            low=float(row[3]),
+            close=float(row[4]),
+            volume=float(row[6]) if len(row) > 6 else 0.0,
+            exchange="kraken",
+            market_type=market.market_type,
+            instrument_id=market.instrument_id,
+            source="kraken",
+            fetched_at=_iso_from_ms(now_ms),
+        )
+        if _validate_candle(candle):
+            by_timestamp[open_time] = candle
+    candles = [by_timestamp[key] for key in sorted(by_timestamp)]
+    return candles[-limit:] if limit else candles
+
+
+def _fetch_kucoin(
+    market: Market,
+    timeframe: str,
+    limit: int,
+    timeout: int,
+) -> List[Candle]:
+    """Fetch closed spot candles from the KuCoin public market/candles endpoint."""
+    candle_type = _KUCOIN_TYPES.get(timeframe)
+    if candle_type is None:
+        raise DataError(f"KuCoin does not support {timeframe}")
+    minutes = _KUCOIN_MINUTES.get(timeframe, 60)
+    interval_ms = minutes * 60_000
+    response = requests.get(
+        f"{KUCOIN_URL}/api/v1/market/candles",
+        params={"symbol": market.instrument_id, "type": candle_type},
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if isinstance(payload, dict):
+        if str(payload.get("code") or "0") not in ("0", "200000"):
+            raise DataError(f"KuCoin error for {market.instrument_id}: {payload.get('msg')}")
+        data = payload.get("data") or []
+    else:
+        data = payload or []
+    now_ms = int(time.time() * 1000)
+    by_timestamp: Dict[int, Candle] = {}
+    for row in data:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        open_time = int(row[0]) * 1000  # KuCoin reports seconds; Candle wants ms
+        if now_ms < open_time + interval_ms:
+            continue
+        candle = Candle(
+            symbol=market.symbol,
+            timeframe=timeframe,
+            timestamp=open_time,
+            open=float(row[1]),
+            close=float(row[2]),
+            high=float(row[3]),
+            low=float(row[4]),
+            volume=float(row[5]),
+            exchange="kucoin",
+            market_type=market.market_type,
+            instrument_id=market.instrument_id,
+            source="kucoin",
+            fetched_at=_iso_from_ms(now_ms),
+        )
+        if _validate_candle(candle):
+            by_timestamp[open_time] = candle
+    candles = [by_timestamp[key] for key in sorted(by_timestamp)]
+    return candles[-limit:] if limit else candles
+
+
+def _fetch_htx(
+    market: Market,
+    timeframe: str,
+    limit: int,
+    timeout: int,
+) -> List[Candle]:
+    """Fetch closed spot candles from the HTX public history/kline endpoint."""
+    period = _HTX_PERIODS.get(timeframe)
+    if period is None:
+        raise DataError(f"HTX does not support {timeframe}")
+    minutes = _HTX_MINUTES.get(timeframe, 60)
+    interval_ms = minutes * 60_000
+    response = requests.get(
+        f"{HTX_URL}/v1/market/history/kline",
+        params={"symbol": market.instrument_id.lower(), "period": period, "size": min(max(limit, 1), 2000)},
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if str(payload.get("status")) != "ok":
+        raise DataError(f"HTX error for {market.instrument_id}: {payload.get('msg')}")
+    data = payload.get("data") or []
+    now_ms = int(time.time() * 1000)
+    by_timestamp: Dict[int, Candle] = {}
+    for row in data:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        open_time = int(row[0])
+        if now_ms < open_time + interval_ms:
+            continue
+        candle = Candle(
+            symbol=market.symbol,
+            timeframe=timeframe,
+            timestamp=open_time,
+            open=float(row[1]),
+            close=float(row[2]),
+            high=float(row[3]),
+            low=float(row[4]),
+            volume=float(row[5]),
+            exchange="htx",
+            market_type=market.market_type,
+            instrument_id=market.instrument_id,
+            source="htx",
+            fetched_at=_iso_from_ms(now_ms),
+        )
+        if _validate_candle(candle):
+            by_timestamp[open_time] = candle
+    candles = [by_timestamp[key] for key in sorted(by_timestamp)]
+    return candles[-limit:] if limit else candles
+
+
+def _fetch_mexc(
+    market: Market,
+    timeframe: str,
+    limit: int,
+    timeout: int,
+) -> List[Candle]:
+    """Fetch closed spot candles from the MEXC public /api/v3/klines endpoint."""
+    interval = _MEXC_INTERVALS.get(timeframe)
+    if interval is None:
+        raise DataError(f"MEXC does not support {timeframe}")
+    response = requests.get(
+        f"{MEXC_URL}/api/v3/klines",
+        params={
+            "symbol": f"{market.base}{market.quote}".upper(),
+            "interval": interval,
+            "limit": min(max(limit, 1), 500),
+        },
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    data = payload if isinstance(payload, list) else payload.get("data") or []
+    interval_ms = _MEXC_MINUTES.get(timeframe, 60_000)
+    now_ms = int(time.time() * 1000)
+    by_timestamp: Dict[int, Candle] = {}
+    for row in data:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        open_time = int(row[0])
+        if now_ms < open_time + interval_ms:
+            continue
+        candle = Candle(
+            symbol=market.symbol,
+            timeframe=timeframe,
+            timestamp=open_time,
+            open=float(row[1]),
+            high=float(row[2]),
+            low=float(row[3]),
+            close=float(row[4]),
+            volume=float(row[5]),
+            exchange="mexc",
+            market_type=market.market_type,
+            instrument_id=market.instrument_id,
+            source="mexc",
+            fetched_at=_iso_from_ms(now_ms),
+        )
+        if _validate_candle(candle):
+            by_timestamp[open_time] = candle
+    candles = [by_timestamp[key] for key in sorted(by_timestamp)]
+    return candles[-limit:] if limit else candles
+
+
+def _fetch_bitget(
+    market: Market,
+    timeframe: str,
+    limit: int,
+    timeout: int,
+) -> List[Candle]:
+    """Fetch closed spot candles from the Bitget public spot kline endpoint."""
+    granularity = _BITGET_GRANULARITY.get(timeframe)
+    if granularity is None:
+        raise DataError(f"Bitget does not support {timeframe} bars")
+    interval_ms = _BITGET_MINUTES.get(timeframe, 60) * 60_000
+    response = requests.get(
+        f"{BITGET_URL}/api/v2/spot/market/candles",
+        params={
+            "symbol": f"{market.base}{market.quote}".upper(),
+            "granularity": granularity,
+            "limit": min(max(limit, 1), 1000),
+        },
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    data = payload.get("data") if isinstance(payload, dict) else payload
+    if isinstance(data, dict):
+        data = data.get("data") or []
+    now_ms = int(time.time() * 1000)
+    by_timestamp: Dict[int, Candle] = {}
+    for row in data or []:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        open_time = int(row[0])
+        if now_ms < open_time + interval_ms:
+            continue
+        candle = Candle(
+            symbol=market.symbol,
+            timeframe=timeframe,
+            timestamp=open_time,
+            open=float(row[1]),
+            high=float(row[2]),
+            low=float(row[3]),
+            close=float(row[4]),
+            volume=float(row[5]),
+            exchange="bitget",
+            market_type=market.market_type,
+            instrument_id=market.instrument_id,
+            source="bitget",
+            fetched_at=_iso_from_ms(now_ms),
+        )
+        if _validate_candle(candle):
+            by_timestamp[open_time] = candle
+    candles = [by_timestamp[key] for key in sorted(by_timestamp)]
+    return candles[-limit:] if limit else candles
+
+
 def _equivalent(left: Market, right: Market) -> bool:
     """Two markets are interchangeable only if base and quote both match."""
     return (
@@ -387,6 +867,18 @@ def fetch_market_ohlcv(
                     market_type=candidate.market_type,
                     instrument_id=candidate.instrument_id,
                 )
+            elif candidate.exchange == "bybit":
+                candles = _fetch_bybit(candidate, timeframe, limit, timeout)
+            elif candidate.exchange == "kraken":
+                candles = _fetch_kraken(candidate, timeframe, limit, timeout)
+            elif candidate.exchange == "kucoin":
+                candles = _fetch_kucoin(candidate, timeframe, limit, timeout)
+            elif candidate.exchange == "htx":
+                candles = _fetch_htx(candidate, timeframe, limit, timeout)
+            elif candidate.exchange == "mexc":
+                candles = _fetch_mexc(candidate, timeframe, limit, timeout)
+            elif candidate.exchange == "bitget":
+                candles = _fetch_bitget(candidate, timeframe, limit, timeout)
             else:
                 raise DataError(f"Unsupported exchange {candidate.exchange}")
 

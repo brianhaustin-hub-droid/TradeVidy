@@ -122,10 +122,26 @@ already available. Add a `performance_by_market` view for the dashboard.
 | Binance mirror | same, `data-api.binance.vision` | same | same |
 | OKX Spot | `/api/v5/public/instruments?instType=SPOT` | `/api/v5/market/candles` | `/api/v5/market/tickers?instType=SPOT` |
 | Coinbase Advanced Spot | `/api/v3/brokerage/market/products` | `/api/v3/brokerage/market/products/{id}/candles` or Exchange `/products/{id}/candles` | included in products |
+| Bybit Spot | `/v5/market/tickers?category=spot` | `/v5/market/kline?category=spot&symbol=BTCUSDT&interval=60` | included in tickers |
+| Kraken Spot | `/0/public/Ticker` | `/0/public/OHLC?pair=XBTUSD&interval=60` | included in ticker |
+| KuCoin Spot | `/api/v1/symbols` | `/api/v1/market/candles?symbol=BTC-USDT&type=1hour` | `/api/v1/market/stats?symbol=...` |
+| MEXC Spot | `/api/v3/defaultSymbols` | `/api/v3/klines?symbol=BTCUSDT&interval=1h` | `/api/v3/ticker/24hr` |
+| HTX Spot | `/v1/symbols` (instrument list) | `/v1/market/history/kline?symbol=btcusdt&period=60min` | included in kline payload |
 
-Fallback rule: a fallback is used **only** when it lists the same `base` and
-`quote`. Binance `BTC/USDT` may fall back to OKX `BTC/USDT`; it may never fall
-back to Coinbase `BTC/USD`.
+Fallbacks remain exchange-pair scoped: Binance `BTC/USDT` may fall back to OKX
+`BTC/USDT`; it may never fall back to Coinbase `BTC/USD`. The same rule now
+applies to every additional exchange adapter.
+
+## 6.1 Expanded exchange coverage (implemented)
+
+- Adapters added in this pass: Bybit, Kraken, KuCoin, HTX, MEXC (public OHLCV).
+- Discovery adapters added: Bybit (`/v5/market/tickers?category=spot`),
+  Kraken (`/0/public/Ticker`), KuCoin (`/api/v1/symbols`), MEXC (`/api/v3/defaultSymbols`).
+- The signal engine, freshness guard, indicators and consensus are shared by
+  every discovered market; no market receives a weaker engine.
+- Pending official verification: Bitget, Gate.io, Bitfinex, Bitstamp, Gemini,
+  Crypto.com Exchange, and any other venue identified later. Those stay out of
+  the default discovery set until their public OHLCV endpoints are verified.
 
 ## 7. Filters (configurable)
 
@@ -163,3 +179,5 @@ retried on the next run; the checkpoint is not advanced.
 - Additive Postgres migration + performance view: `sql/004_markets.sql`.
 - Workstation All Markets / Signal Scanner / My Watchlist: `web/src/components/MarketBrowser.tsx`, `web/src/lib/markets.ts`.
 - Tests: `tests/test_markets.py` and cloud/storage coverage.
+- Expanded exchange adapters (Bybit, Kraken, KuCoin, HTX, MEXC): `tradevidy/data.py`, `tradevidy/markets.py`.
+- Frontend exchange filter: `web/src/components/MarketBrowser.tsx`.

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { formatPct, formatPrice, formatVolume } from "../lib/format";
 import {
@@ -61,23 +61,42 @@ export function MarketBrowser({
     [markets, watchlistIds],
   );
 
+  const exchanges = useMemo(
+    () => Array.from(new Set(markets.map((m) => m.exchange))).sort(),
+    [markets],
+  );
+  const [exchangeFilter, setExchangeFilter] = useState<string>("all");
+  const [direction, setDirection] = useState<string>("all");
+  const [minStrength, setMinStrength] = useState<number>(0);
+
   const scanner = useMemo(() => {
     return markets
       .filter((market) => {
         const signal = signals.get(market.id);
-        return Boolean(signal && signal.signal !== "NONE");
+        if (!(signal && signal.signal !== "NONE")) return false;
+        if (direction !== "all" && signal.signal !== direction) return false;
+        if (Math.abs(signal.score) < minStrength) return false;
+        return true;
       })
       .sort((a, b) => {
         const left = signals.get(a.id)?.candle_ts ?? 0;
         const right = signals.get(b.id)?.candle_ts ?? 0;
         return right - left;
       });
-  }, [markets, signals]);
+  }, [markets, signals, direction, minStrength]);
 
   const needle = search.trim().toLowerCase();
   const source =
-    tab === "watchlist" ? watchlist : tab === "scanner" ? scanner : markets;
-  const rows = source.filter((market) => matches(market, needle));
+    tab === "watchlist"
+      ? watchlist
+      : tab === "scanner"
+        ? scanner
+        : markets;
+  const scoped =
+    exchangeFilter === "all"
+      ? source
+      : source.filter((market) => market.exchange === exchangeFilter);
+  const rows = scoped.filter((market) => matches(market, needle));
 
   return (
     <aside className="panel market-browser" aria-label="Market browser">
@@ -127,6 +146,52 @@ export function MarketBrowser({
           onChange={(event) => onSearchChange(event.target.value)}
         />
       </label>
+
+      <label className="browser-search">
+        <span className="visually-hidden">Filter by exchange</span>
+        <select
+          value={exchangeFilter}
+          onChange={(event) => setExchangeFilter(event.target.value)}
+          aria-label="Filter markets by exchange"
+        >
+          <option value="all">All exchanges</option>
+          {exchanges.map((exchange) => (
+            <option key={exchange} value={exchange}>
+              {EXCHANGE_LABEL[exchange] ?? exchange}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      {tab === "scanner" ? (
+        <div className="browser-scanner-filters">
+          <label className="browser-search">
+            <span className="visually-hidden">Filter by signal direction</span>
+            <select
+              value={direction}
+              onChange={(event) => setDirection(event.target.value)}
+              aria-label="Filter scanner by signal direction"
+            >
+              <option value="all">All directions</option>
+              <option value="LONG">LONG</option>
+              <option value="SHORT">SHORT</option>
+            </select>
+          </label>
+          <label className="browser-search">
+            <span className="visually-hidden">Minimum signal strength</span>
+            <select
+              value={minStrength}
+              onChange={(event) => setMinStrength(Number(event.target.value))}
+              aria-label="Filter scanner by minimum signal strength"
+            >
+              <option value={0}>Any strength</option>
+              <option value={3}>3+</option>
+              <option value={4}>4+</option>
+              <option value={5}>5</option>
+            </select>
+          </label>
+        </div>
+      ) : null}
 
       {loading ? (
         <div className="browser-empty">Discovering markets…</div>
@@ -208,7 +273,7 @@ export function MarketBrowser({
       <div className="watch-foot muted">
         {tab === "scanner"
           ? "Latest closed-candle consensus across every eligible market."
-          : "Binance · OKX · Coinbase. Public data, no API key."}
+          : "Binance · OKX · Coinbase · Bybit · Kraken · KuCoin · MEXC · HTX · Bitget. Public data, no API key."}
       </div>
     </aside>
   );

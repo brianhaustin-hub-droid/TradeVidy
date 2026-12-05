@@ -267,7 +267,7 @@ Optional repository **variables** (not secrets):
 TRADEVIDY_UNIVERSE=dynamic
 TRADEVIDY_MAX_MARKETS=40
 TRADEVIDY_QUOTES=USDT,USDC,USD
-TRADEVIDY_EXCHANGES=binance,okx,coinbase
+TRADEVIDY_EXCHANGES=binance,okx,coinbase,bybit,kraken,kucoin,mexc
 TRADEVIDY_MIN_QUOTE_VOLUME=1000000
 TRADEVIDY_TIMEFRAME=1h
 TRADEVIDY_CONSENSUS_MODE=four_of_five

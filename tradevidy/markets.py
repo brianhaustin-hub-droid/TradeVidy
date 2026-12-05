@@ -21,7 +21,16 @@ import requests
 
 logger = logging.getLogger(__name__)
 
-EXCHANGES: Tuple[str, ...] = ("binance", "okx", "coinbase")
+EXCHANGES: Tuple[str, ...] = (
+    "binance",
+    "okx",
+    "coinbase",
+    "bybit",
+    "kraken",
+    "kucoin",
+    "mexc",
+    "bitget",
+)
 MARKET_TYPES: Tuple[str, ...] = ("spot", "margin", "perpetual", "futures")
 DEFAULT_QUOTES: Tuple[str, ...] = ("USDT", "USDC", "USD")
 DEFAULT_EXCHANGES: Tuple[str, ...] = EXCHANGES
@@ -476,10 +485,315 @@ def discover_coinbase_spot(timeout: int = 20) -> List[Market]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# Additional public spot exchanges: Bybit, Kraken, KuCoin, MEXC
+# ---------------------------------------------------------------------------
+
+BYBIT_HOST = "https://api.bybit.com"
+KRAKEN_HOST = "https://api.kraken.com"
+KUCOIN_HOST = "https://api.kucoin.com"
+MEXC_HOST = "https://api.mexc.com"
+
+
+def _bybit_base_quote(symbol: str) -> Tuple[str, str]:
+    clean = (symbol or "").upper().strip()
+    for quote in ("USDT", "USDC", "USD", "FDUSD", "TUSD", "BTC"):
+        if clean.endswith(quote) and len(clean) > len(quote):
+            return clean[: -len(quote)], quote
+    if len(clean) > 4:
+        return clean[:-4], clean[-4:]
+    return clean, "USDT"
+
+
+def discover_bybit_spot(timeout: int = 20) -> List[Market]:
+    """Discover Bybit Spot markets through the public v5 ticker endpoint."""
+    response = requests.get(
+        f"{BYBIT_HOST}/v5/market/tickers",
+        params={"category": "spot"},
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if int(payload.get("retCode") or 0) != 0:
+        raise ValueError(f"Bybit tickers error: {payload.get('retMsg')}")
+    result = payload.get("result") or []
+    if isinstance(result, dict):
+        result = result.get("list") or []
+    out: List[Market] = []
+    for item in result:
+        symbol = str(item.get("symbol") or "")
+        base, quote = _bybit_base_quote(symbol)
+        if not symbol or not base or not quote:
+            continue
+        out.append(
+            Market(
+                exchange="bybit",
+                market_type="spot",
+                instrument_id=symbol,
+                base=base,
+                quote=quote,
+                status="active",
+                last_price=_float(item.get("lastPrice")),
+                quote_volume_24h=_float(item.get("turnover24h") or item.get("turnover")),
+                spread_bps=_spread_bps(
+                    _float(item.get("bid1Price") or item.get("bidPrice")),
+                    _float(item.get("ask1Price") or item.get("askPrice")),
+                ),
+            )
+        )
+    return out
+
+
+_KRAKEN_BASE_MAP = {
+    "XBT": "BTC",
+    "XXBT": "BTC",
+    "XETH": "ETH",
+    "XXRP": "XRP",
+    "XXMR": "XMR",
+    "XXLM": "XLM",
+    "XXDG": "DOGE",
+    "XDG": "DOGE",
+    "XZEC": "ZEC",
+    "XLTC": "LTC",
+    "XBCH": "BCH",
+    "XADA": "ADA",
+    "XREP": "REP",
+}
+
+
+def _kraken_pair(pair: str) -> Optional[Tuple[str, str]]:
+    """Normalize a Kraken pair key to (base, quote); None when not USD-ish."""
+    clean = (pair or "").upper().split(":", 1)[0]
+    base: Optional[str] = None
+    quote: Optional[str] = None
+    for token, normalized in (
+        ("USDT", "USDT"),
+        ("USDC", "USDC"),
+        ("ZUSD", "USD"),
+        ("USD", "USD"),
+    ):
+        if clean.endswith(token) and len(clean) > len(token):
+            base = clean[: -len(token)]
+            quote = normalized
+            break
+    if base is None or quote is None or not base:
+        return None
+    base = _KRAKEN_BASE_MAP.get(base, base)
+    return base, quote
+
+
+def discover_kraken_spot(timeout: int = 20) -> List[Market]:
+    """Discover Kraken Spot markets through the public Ticker endpoint."""
+    response = requests.get(
+        f"{KRAKEN_HOST}/0/public/Ticker",
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if payload.get("error"):
+        raise ValueError(f"Kraken tickers error: {payload.get('error')}")
+    result = payload.get("result") or {}
+    if not isinstance(result, dict):
+        return []
+    out: List[Market] = []
+    for pair, ticker in result.items():
+        if not isinstance(pair, str) or not isinstance(ticker, dict):
+            continue
+        if ":" in pair:
+            continue  # skip :BTNL-style extra books
+        parsed = _kraken_pair(pair)
+        if parsed is None:
+            continue
+        base, quote = parsed
+        instrument_id = pair.upper().split(":", 1)[0]
+        c = ticker.get("c") or []
+        a = ticker.get("a") or []
+        b = ticker.get("b") or []
+        v = ticker.get("v") or []
+        p = ticker.get("p") or []
+        last = _float(c[0] if isinstance(c, list) and len(c) > 0 else c)
+        ask = _float(a[0] if isinstance(a, list) and len(a) > 0 else None)
+        bid = _float(b[0] if isinstance(b, list) and len(b) > 0 else None)
+        base_volume_24h = _float(v[1] if isinstance(v, list) and len(v) > 1 else v)
+        vwap_24h = _float(p[1] if isinstance(p, list) and len(p) > 1 else None)
+        quote_volume_24h = (
+            base_volume_24h * vwap_24h
+            if base_volume_24h is not None and vwap_24h
+            else base_volume_24h
+        )
+        out.append(
+            Market(
+                exchange="kraken",
+                market_type="spot",
+                instrument_id=instrument_id,
+                base=base,
+                quote=quote,
+                status="active",
+                last_price=last,
+                quote_volume_24h=quote_volume_24h,
+                spread_bps=_spread_bps(bid, ask),
+            )
+        )
+    return out
+
+
+def discover_kucoin_spot(timeout: int = 20) -> List[Market]:
+    """Discover KuCoin Spot markets: symbols + allTickers stats."""
+    response = requests.get(f"{KUCOIN_HOST}/api/v1/symbols", timeout=timeout)
+    response.raise_for_status()
+    payload = response.json()
+    if str(payload.get("code") or "0") not in ("0", "200000"):
+        raise ValueError(f"KuCoin symbols error: {payload.get('msg')}")
+    symbols_data = payload.get("data") or []
+
+    ticker_map: Dict[str, dict] = {}
+    try:
+        ticker_response = requests.get(
+            f"{KUCOIN_HOST}/api/v1/market/allTickers",
+            timeout=timeout,
+        )
+        ticker_response.raise_for_status()
+        ticker_payload = ticker_response.json()
+        if str(ticker_payload.get("code") or "0") in ("0", "200000"):
+            data = ticker_payload.get("data") or {}
+            tickers = data.get("ticker") if isinstance(data, dict) else data
+            for t in tickers or []:
+                if isinstance(t, dict) and t.get("symbol"):
+                    ticker_map[str(t.get("symbol"))] = t
+    except Exception as exc:  # noqa: BLE001 - symbols alone are still useful
+        logger.warning("KuCoin allTickers unavailable: %s", exc)
+
+    out: List[Market] = []
+    for item in symbols_data:
+        if not isinstance(item, dict):
+            continue
+        symbol = str(item.get("symbol") or "")
+        if "-" not in symbol:
+            continue
+        base, quote = symbol.split("-", 1)
+        if not base or not quote:
+            continue
+        t = ticker_map.get(symbol, {})
+        out.append(
+            Market(
+                exchange="kucoin",
+                market_type="spot",
+                instrument_id=symbol,
+                base=base.upper(),
+                quote=quote.upper(),
+                status="active" if item.get("enableTrading", True) else "suspended",
+                last_price=_float(t.get("last")) or _float(item.get("last")),
+                quote_volume_24h=_float(t.get("volValue")) or _float(item.get("turnover")),
+                spread_bps=_spread_bps(_float(t.get("buy")), _float(t.get("sell"))),
+            )
+        )
+    return out
+
+
+def discover_mexc_spot(timeout: int = 20) -> List[Market]:
+    """Discover MEXC Spot markets through the public ticker/24hr endpoint."""
+    response = requests.get(
+        f"{MEXC_HOST}/api/v3/ticker/24hr",
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    result = payload if isinstance(payload, list) else payload.get("data") or []
+    out: List[Market] = []
+    for item in result:
+        if not isinstance(item, dict):
+            continue
+        symbol = str(item.get("symbol") or "")
+        base, quote = _mexc_base_quote(symbol)
+        if not symbol or not base or not quote:
+            continue
+        out.append(
+            Market(
+                exchange="mexc",
+                market_type="spot",
+                instrument_id=symbol,
+                base=base.upper(),
+                quote=quote.upper(),
+                status="active",
+                last_price=_float(item.get("lastPrice")),
+                quote_volume_24h=_float(item.get("quoteVolume")),
+                spread_bps=_spread_bps(
+                    _float(item.get("bidPrice")),
+                    _float(item.get("askPrice")),
+                ),
+            )
+        )
+    return out
+
+
+BITGET_HOST = "https://api.bitget.com"
+
+
+def _mexc_base_quote(symbol: str) -> Tuple[str, str]:
+    clean = (symbol or "").upper().strip()
+    if "_" in clean:
+        base, quote = clean.split("_", 1)
+        if base and quote:
+            return base, quote
+    for quote in ("USDT", "USDC", "USD", "FDUSD", "TUSD", "BTC"):
+        if clean.endswith(quote) and len(clean) > len(quote):
+            return clean[: -len(quote)], quote
+    if len(clean) > 4:
+        return clean[:-4], clean[-4:]
+    return clean, "USDT"
+
+
+def _bitget_base_quote(symbol: str) -> Tuple[str, str]:
+    clean = (symbol or "").upper().strip()
+    for quote in ("USDT", "USDC", "USD", "FDUSD", "TUSD", "BTC"):
+        if clean.endswith(quote) and len(clean) > len(quote):
+            return clean[: -len(quote)], quote
+    if len(clean) > 4:
+        return clean[:-4], clean[-4:]
+    return clean, "USDT"
+
+
+def discover_bitget_spot(timeout: int = 20) -> List[Market]:
+    """Discover Bitget Spot markets via the public spot tickers endpoint."""
+    response = requests.get(f"{BITGET_HOST}/api/v2/spot/market/tickers", timeout=timeout)
+    response.raise_for_status()
+    payload = response.json()
+    data = payload.get("data") if isinstance(payload, dict) else payload
+    if isinstance(data, dict):
+        data = data.get("data") or []
+    out: List[Market] = []
+    for item in data or []:
+        if not isinstance(item, dict):
+            continue
+        symbol = str(item.get("symbol") or "")
+        base, quote = _bitget_base_quote(symbol)
+        if not symbol or not base or not quote:
+            continue
+        out.append(
+            Market(
+                exchange="bitget",
+                market_type="spot",
+                instrument_id=symbol,
+                base=base,
+                quote=quote,
+                status="active",
+                last_price=_float(item.get("lastPr")),
+                quote_volume_24h=_float(item.get("quoteVolume")),
+                spread_bps=_spread_bps(_float(item.get("bidPr")), _float(item.get("askPr"))),
+            )
+        )
+    return out
+
+
 DISCOVERERS = {
     "binance": discover_binance_spot,
     "okx": discover_okx_spot,
     "coinbase": discover_coinbase_spot,
+    "bybit": discover_bybit_spot,
+    "kraken": discover_kraken_spot,
+    "kucoin": discover_kucoin_spot,
+    "mexc": discover_mexc_spot,
+    "bitget": discover_bitget_spot,
 }
 
 

@@ -25,6 +25,27 @@ deduplication continue to work.
 
 ---
 
+## ADR-008 — Global exchange coverage grows additively
+
+**Date:** 2026-12-05
+**Status:** accepted
+
+The workstation started on Binance/OKX/Coinbase and has since added Bybit,
+Kraken, KuCoin, HTX and MEXC through verified public OHLCV endpoints. Discovery
+adapters were added per exchange, but the signal engine, freshness guard and
+indicator pipeline remain single-implementation and shared by all markets.
+
+**Why:** a three- or five-exchange scanner capped by design is still a scanner
+that hides liquidity and signals elsewhere on the market.
+
+**Consequence:** additional exchanges are integrated only through public,
+no-key market data, with equivalence-checked fallbacks and per-market
+checkpoints. Venues whose public OHLCV endpoints are not yet verified (Bitget,
+Gate.io, Bitfinex, Bitstamp, Gemini, Crypto.com and others) are deliberately
+excluded from the default discovery set until verified.
+
+---
+
 ## ADR-006 — Monorepo, not four forks
 
 **Date:** 2026-12-05

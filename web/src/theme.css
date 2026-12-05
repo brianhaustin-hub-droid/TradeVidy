@@ -466,6 +466,23 @@ code {
   box-shadow: 0 0 0 2px rgba(79, 140, 255, 0.12);
 }
 
+.browser-search select {
+  width: 100%;
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--text);
+  background: #0a0f16;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: none;
+}
+
+.browser-search select:focus {
+  border-color: #2f4a6e;
+  box-shadow: 0 0 0 2px rgba(79, 140, 255, 0.12);
+}
+
 .market-rows {
   list-style: none;
   margin: 0;

@@ -9,14 +9,29 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tradevidy.data import DataError, _equivalent, fetch_market_ohlcv
+from tradevidy.data import (
+    DataError,
+    _equivalent,
+    _fetch_bitget,
+    _fetch_bybit,
+    _fetch_htx,
+    _fetch_kucoin,
+    _fetch_kraken,
+    _fetch_mexc,
+    fetch_market_ohlcv,
+)
 from tradevidy.engine import candle_is_fresh, checkpoint_key, legacy_market
 from tradevidy.markets import (
     Market,
     MarketFilters,
     MarketRegistry,
     discover_binance_spot,
+    discover_bitget_spot,
+    discover_bybit_spot,
     discover_coinbase_spot,
+    discover_kucoin_spot,
+    discover_kraken_spot,
+    discover_mexc_spot,
     discover_okx_spot,
     is_leveraged,
     select_eligible,
@@ -438,6 +453,218 @@ class FreshnessTests(unittest.TestCase):
         self.assertFalse(
             candle_is_fresh([FakeCandle(expected - 3_600_000)], "1h", now_ms)
         )
+
+
+class AdditionalExchangeTests(unittest.TestCase):
+    """Public OHLCV adapters for the expanded exchange ecosystem."""
+
+    def test_bybit_fetch_returns_closed_candles(self) -> None:
+        market = Market("bybit", "spot", "BTCUSDT", "BTC", "USDT")
+        now_ms = int(time.time() * 1000)
+        open_time = now_ms - 2 * 60 * 60 * 1000
+        payload = {
+            "retCode": 0,
+            "retMsg": "OK",
+            "result": [[open_time, "100", "110", "90", "105", "10", "1050"]],
+        }
+        with patch("tradevidy.data.requests.get", return_value=FakeResponse(payload)) as get:
+            candles = _fetch_bybit(market, "1h", 50, 20)
+        self.assertEqual(len(candles), 1)
+        self.assertEqual(candles[0].exchange, "bybit")
+        self.assertEqual(candles[0].source, "bybit")
+        self.assertEqual(candles[0].instrument_id, "BTCUSDT")
+        self.assertEqual(candles[0].close, 105.0)
+        self.assertIn("/v5/market/kline", get.call_args.args[0])
+        self.assertEqual(get.call_args.kwargs["params"]["category"], "spot")
+
+    def test_kraken_fetch_returns_closed_candles(self) -> None:
+        market = Market("kraken", "spot", "BTCUSD", "BTC", "USD")
+        now_ms = int(time.time() * 1000)
+        open_time_s = now_ms // 1000 - 2 * 60 * 60
+        # Kraken OHLC: [time_s, open, high, low, close, vwap, volume, count]
+        payload = {
+            "error": [],
+            "result": {"BTCUSD": [[open_time_s, "100", "110", "90", "105", "100", "10"]]},
+        }
+        with patch("tradevidy.data.requests.get", return_value=FakeResponse(payload)) as get:
+            candles = _fetch_kraken(market, "1h", 50, 20)
+        self.assertEqual(len(candles), 1)
+        self.assertEqual(candles[0].exchange, "kraken")
+        self.assertEqual(candles[0].source, "kraken")
+        self.assertEqual(candles[0].open, 100.0)
+        self.assertEqual(candles[0].high, 110.0)
+        self.assertEqual(candles[0].low, 90.0)
+        self.assertEqual(candles[0].close, 105.0)
+        self.assertEqual(candles[0].volume, 10.0)
+        self.assertEqual(candles[0].timestamp, open_time_s * 1000)
+        self.assertEqual(get.call_args.kwargs["params"]["pair"], "BTCUSD")
+
+    def test_kucoin_fetch_returns_closed_candles(self) -> None:
+        market = Market("kucoin", "spot", "BTC-USDT", "BTC", "USDT")
+        now_ms = int(time.time() * 1000)
+        open_time_s = now_ms // 1000 - 2 * 60 * 60  # KuCoin time is in seconds
+        payload = {"code": "200000", "data": [[open_time_s, "100", "105", "110", "90", "10"]]}
+        with patch("tradevidy.data.requests.get", return_value=FakeResponse(payload)) as get:
+            candles = _fetch_kucoin(market, "1h", 50, 20)
+        self.assertEqual(len(candles), 1)
+        self.assertEqual(candles[0].exchange, "kucoin")
+        self.assertEqual(candles[0].source, "kucoin")
+        self.assertEqual(candles[0].close, 105.0)
+        self.assertEqual(candles[0].timestamp, open_time_s * 1000)
+        self.assertEqual(get.call_args.kwargs["params"]["type"], "1hour")
+
+    def test_htx_fetch_returns_closed_candles(self) -> None:
+        market = Market("htx", "spot", "BTCUSDT", "BTC", "USDT")
+        now_ms = int(time.time() * 1000)
+        open_time = now_ms - 2 * 60 * 60 * 1000
+        payload = {"status": "ok", "data": [[open_time, "100", "105", "110", "90", "10"]]}
+        with patch("tradevidy.data.requests.get", return_value=FakeResponse(payload)) as get:
+            candles = _fetch_htx(market, "1h", 50, 20)
+        self.assertEqual(len(candles), 1)
+        self.assertEqual(candles[0].exchange, "htx")
+        self.assertEqual(candles[0].source, "htx")
+        self.assertEqual(candles[0].close, 105.0)
+        self.assertIn("/v1/market/history/kline", get.call_args.args[0])
+
+    def test_mexc_fetch_returns_closed_candles(self) -> None:
+        market = Market("mexc", "spot", "BTCUSDT", "BTC", "USDT")
+        now_ms = int(time.time() * 1000)
+        open_time = now_ms - 2 * 60 * 60 * 1000
+        payload = [[open_time, "100", "105", "90", "95", "10"]]
+        with patch("tradevidy.data.requests.get", return_value=FakeResponse(payload)) as get:
+            candles = _fetch_mexc(market, "1h", 50, 20)
+        self.assertEqual(len(candles), 1)
+        self.assertEqual(candles[0].exchange, "mexc")
+        self.assertEqual(candles[0].source, "mexc")
+        self.assertEqual(candles[0].close, 95.0)
+        self.assertEqual(get.call_args.kwargs["params"]["interval"], "60m")
+        self.assertEqual(get.call_args.kwargs["params"]["symbol"], "BTCUSDT")
+
+    def test_bitget_fetch_returns_closed_candles(self) -> None:
+        market = Market("bitget", "spot", "BTCUSDT", "BTC", "USDT")
+        now_ms = int(time.time() * 1000)
+        open_time = now_ms - 2 * 60 * 60 * 1000
+        payload = {
+            "code": "00000",
+            "msg": "success",
+            "data": [[open_time, "100", "110", "90", "105", "10"]],
+        }
+        with patch("tradevidy.data.requests.get", return_value=FakeResponse(payload)) as get:
+            candles = _fetch_bitget(market, "1h", 50, 20)
+        self.assertEqual(len(candles), 1)
+        self.assertEqual(candles[0].exchange, "bitget")
+        self.assertEqual(candles[0].source, "bitget")
+        self.assertEqual(candles[0].close, 105.0)
+        self.assertIn("/api/v2/spot/market/candles", get.call_args.args[0])
+        self.assertEqual(get.call_args.kwargs["params"]["granularity"], "1h")
+        self.assertEqual(get.call_args.kwargs["params"]["symbol"], "BTCUSDT")
+
+
+class AdditionalExchangeDiscoveryTests(unittest.TestCase):
+    def test_bybit_discovery_parses_spot_tickers(self) -> None:
+        payload = {
+            "retCode": 0,
+            "retMsg": "OK",
+            "result": [
+                {"symbol": "BTCUSDT", "lastPrice": "50000", "turnover": "123456"},
+                {"symbol": "ETHUSDT", "lastPrice": "3000", "turnover": "6543"},
+            ],
+        }
+        with patch("tradevidy.markets.requests.get", return_value=FakeResponse(payload)) as get:
+            markets = discover_bybit_spot(timeout=20)
+        self.assertEqual(len(markets), 2)
+        self.assertEqual(markets[0].exchange, "bybit")
+        self.assertEqual(markets[0].instrument_id, "BTCUSDT")
+        self.assertEqual(markets[0].base, "BTC")
+        self.assertEqual(markets[0].quote, "USDT")
+        self.assertIn("/v5/market/tickers", get.call_args.args[0])
+        self.assertEqual(get.call_args.kwargs["params"], {"category": "spot"})
+
+    def test_kraken_discovery_parses_spot_tickers(self) -> None:
+        payload = {
+            "error": [],
+            "result": {
+                "BTCUSD": {"c": "50000", "v": "1234"},
+                "ETHUSD": {"c": "3000", "v": "56"},
+            },
+        }
+        with patch("tradevidy.markets.requests.get", return_value=FakeResponse(payload)) as get:
+            markets = discover_kraken_spot(timeout=20)
+        self.assertEqual(len(markets), 2)
+        self.assertEqual(markets[0].exchange, "kraken")
+        self.assertEqual(markets[0].instrument_id, "BTCUSD")
+        self.assertEqual(markets[0].base, "BTC")
+        self.assertEqual(markets[0].quote, "USD")
+
+    def test_kucoin_discovery_parses_symbols(self) -> None:
+        payload = {
+            "code": "0",
+            "data": [
+                {"symbol": "BTC-USDT", "last": "50000", "turnover": "123456"},
+                {"symbol": "ETH-USDT", "last": "3000", "turnover": "6543"},
+            ],
+        }
+        with patch("tradevidy.markets.requests.get", return_value=FakeResponse(payload)) as get:
+            markets = discover_kucoin_spot(timeout=20)
+        self.assertEqual(len(markets), 2)
+        self.assertEqual(markets[0].exchange, "kucoin")
+        self.assertEqual(markets[0].instrument_id, "BTC-USDT")
+        self.assertEqual(markets[0].base, "BTC")
+        self.assertEqual(markets[0].quote, "USDT")
+        self.assertIn("/api/v1/symbols", get.call_args_list[0].args[0])
+
+    def test_mexc_discovery_parses_default_symbols(self) -> None:
+        payload = [
+            {"symbol": "BTCUSDT", "lastPrice": "50000", "quoteVolume": "123456"},
+            {"symbol": "ETHUSDT", "lastPrice": "3000", "quoteVolume": "6543"},
+        ]
+        with patch("tradevidy.markets.requests.get", return_value=FakeResponse(payload)) as get:
+            markets = discover_mexc_spot(timeout=20)
+        self.assertEqual(len(markets), 2)
+        self.assertEqual(markets[0].exchange, "mexc")
+        self.assertEqual(markets[0].instrument_id, "BTCUSDT")
+        self.assertEqual(markets[0].base, "BTC")
+        self.assertEqual(markets[0].quote, "USDT")
+        self.assertEqual(markets[0].last_price, 50000.0)
+        self.assertEqual(markets[0].quote_volume_24h, 123456.0)
+        self.assertIn("/api/v3/ticker/24hr", get.call_args.args[0])
+
+    def test_bitget_discovery_parses_spot_tickers(self) -> None:
+        payload = {
+            "code": "00000",
+            "msg": "success",
+            "data": [
+                {
+                    "symbol": "BTCUSDT",
+                    "baseCoin": "BTC",
+                    "quoteCoin": "USDT",
+                    "lastPr": "50000",
+                    "bidPr": "49990",
+                    "askPr": "50010",
+                    "quoteVolume": "123456",
+                },
+                {
+                    "symbol": "ETHUSDT",
+                    "baseCoin": "ETH",
+                    "quoteCoin": "USDT",
+                    "lastPr": "3000",
+                    "bidPr": "2990",
+                    "askPr": "3010",
+                    "quoteVolume": "6543",
+                },
+            ],
+        }
+        with patch("tradevidy.markets.requests.get", return_value=FakeResponse(payload)) as get:
+            markets = discover_bitget_spot(timeout=20)
+        self.assertEqual(len(markets), 2)
+        self.assertEqual(markets[0].exchange, "bitget")
+        self.assertEqual(markets[0].instrument_id, "BTCUSDT")
+        self.assertEqual(markets[0].base, "BTC")
+        self.assertEqual(markets[0].quote, "USDT")
+        self.assertEqual(markets[0].last_price, 50000.0)
+        self.assertEqual(markets[0].quote_volume_24h, 123456.0)
+        self.assertEqual(markets[0].spread_bps, 4.0)
+        self.assertIn("/api/v2/spot/market/tickers", get.call_args.args[0])
 
 
 if __name__ == "__main__":
