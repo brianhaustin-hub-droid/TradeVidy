@@ -1,6 +1,14 @@
-# TradeVidy — Backend MVP
+# TradeVidy
 
-Rules-based crypto signal platform. This repository currently contains the **backend signal engine**, not the frontend.
+Rules-based crypto signal platform: a Python engine that runs in the cloud, a
+static trading workstation, and a public track record.
+
+- `tradevidy/` — signal engine, storage, alerts, charts (Python)
+- `web/` — browser workstation (React + `openalgo-charts`, static build)
+- `docs/` — architecture and decision records
+
+Start with [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and
+[`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 ## What is built
 
@@ -30,12 +38,19 @@ Rules-based crypto signal platform. This repository currently contains the **bac
     Supabase pg_cron, Google Apps Script, cron-job.org, QStash, Oracle VM,
     Cloud Run, Lambda, Render, Fly, Railway).
 - Unit tests for indicators, consensus, SQLite persistence, and cloud locking.
+- **Web workstation** (`web/`):
+  - `openalgo-charts` (Apache-2.0) with 113 indicators, drawing tools and replay.
+  - Binance → mirror → Coinbase data adapter, no API key.
+  - Signal markers and the public performance record read from Supabase.
+  - Static build — deployable to Cloudflare Pages with no server.
 
 ## What is deliberately not built yet
 
-- Streamlit / web frontend
-- Cloudflare Pages frontend
-- Onboarding page
+- Cloudflare Pages deployment of `web/dist`
+- The school / lessons site
+- Paper-trading broker and order ticket
+- Backtesting runner (`vectorbt`)
+- Tauri desktop package
 - Live trading / order execution
 - Bot swarm / Brian orchestrator
 - Payments
