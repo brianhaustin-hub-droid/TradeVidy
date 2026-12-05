@@ -16,6 +16,8 @@ multi-platform setup. Detailed docs are in [`README.md`](README.md) and
 - `sql/002_cloud.sql` — distributed lock, heartbeat, run audit, dispatch
   claims, provider telemetry, RPC functions.
 - `sql/003_pg_cron.sql` — optional Supabase-native scheduler.
+- `sql/004_markets.sql` — dynamic market registry, exchange-aware identity,
+  `performance_by_market` view (additive; existing rows are preserved).
 - `tradevidy.engine --cloud` — Postgres lock + state hydration + heartbeat.
 - `supabase/functions/dispatch/` — deduplicating dispatch + executor failover.
 - `cloudflare/dispatcher/` — free Cloudflare cron + GitHub fallback.
@@ -82,9 +84,15 @@ TELEGRAM_CHAT_ID
 Optional variables:
 
 ```
-TRADEVIDY_SYMBOLS=BTC/USDT,ETH/USDT,SOL/USDT,LINK/USDT,AVAX/USDT
+TRADEVIDY_UNIVERSE=dynamic
+TRADEVIDY_MAX_MARKETS=40
+TRADEVIDY_QUOTES=USDT,USDC,USD
+TRADEVIDY_EXCHANGES=binance,okx,coinbase
+TRADEVIDY_MIN_QUOTE_VOLUME=1000000
 TRADEVIDY_TIMEFRAME=1h
 TRADEVIDY_CONSENSUS_MODE=four_of_five
+# Pin a static list only if you want discovery disabled:
+# TRADEVIDY_SYMBOLS=BTC/USDT,ETH/USDT,SOL/USDT,LINK/USDT,AVAX/USDT
 ```
 
 Then run **Actions → TradeVidy Engine (primary) → Run workflow** once.

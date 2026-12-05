@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from tradevidy.config import IN_MEMORY_DB, Settings, safe_platform_name
+from tradevidy.models import Candle
 from tradevidy.storage import Storage
 from tradevidy.supabase_sync import SupabaseSync
 
@@ -48,6 +49,28 @@ class SettingsCloudTests(unittest.TestCase):
         self.assertEqual(safe_platform_name("github primary!!"), "github-primary")
         self.assertEqual(safe_platform_name(""), "local")
         self.assertEqual(safe_platform_name("///"), "local")
+
+    def test_explicit_dynamic_universe_wins_over_symbols(self) -> None:
+        env = {
+            "TRADEVIDY_UNIVERSE": "dynamic",
+            "TRADEVIDY_SYMBOLS": "BTC/USDT",
+        }
+        with patch.dict(os.environ, env, clear=True), patch(
+            "tradevidy.config._load_dotenv", lambda: None
+        ):
+            settings = Settings.from_env()
+        self.assertEqual(settings.universe, "dynamic")
+        self.assertFalse(settings.symbols_explicit)
+
+    def test_symbols_alone_keep_static_mode(self) -> None:
+        env = {"TRADEVIDY_SYMBOLS": "BTC/USDT,ETH/USDT"}
+        with patch.dict(os.environ, env, clear=True), patch(
+            "tradevidy.config._load_dotenv", lambda: None
+        ):
+            settings = Settings.from_env()
+        self.assertEqual(settings.universe, "static")
+        self.assertTrue(settings.symbols_explicit)
+        self.assertEqual(settings.symbols, ("BTC/USDT", "ETH/USDT"))
 
 
 class MemoryStorageTests(unittest.TestCase):
@@ -145,6 +168,71 @@ class SupabaseCloudTests(unittest.TestCase):
         sync = self.make_sync()
         with patch.object(sync, "_get", return_value=None):
             self.assertFalse(sync.cloud_health_check())
+
+    def test_candle_upsert_uses_market_identity(self) -> None:
+        sync = self.make_sync()
+        candle = Candle(
+            symbol="BTC/USDT",
+            timeframe="1h",
+            timestamp=1,
+            open=100,
+            high=110,
+            low=90,
+            close=105,
+            volume=10,
+            exchange="okx",
+            instrument_id="BTC-USDT",
+        )
+        with patch(
+            "tradevidy.supabase_sync.requests.post",
+            return_value=FakeResponse(204),
+        ) as post:
+            self.assertTrue(sync.sync_candles([candle]))
+        _, kwargs = post.call_args
+        self.assertEqual(
+            kwargs["params"]["on_conflict"],
+            "exchange,market_type,instrument_id,timeframe,timestamp",
+        )
+
+    def test_pull_state_hydrates_market_cache(self) -> None:
+        sync = self.make_sync()
+        storage = Storage(Path(":memory:"))
+
+        def fake_get(table, params):  # noqa: ANN001
+            if table == "engine_checkpoints":
+                return []
+            if table == "markets":
+                return [
+                    {
+                        "id": "okx:spot:BTC-USDT",
+                        "exchange": "okx",
+                        "market_type": "spot",
+                        "instrument_id": "BTC-USDT",
+                        "base": "BTC",
+                        "quote": "USDT",
+                        "symbol": "BTC/USDT",
+                        "status": "active",
+                        "last_price": 50000,
+                        "quote_volume_24h": 9000000,
+                        "spread_bps": 3,
+                        "is_eligible": True,
+                        "first_seen": "2026-12-04T00:00:00+00:00",
+                        "last_seen": "2026-12-04T00:00:00+00:00",
+                    }
+                ]
+            if table in {"signals", "alerts"}:
+                return []
+            return None
+
+        try:
+            with patch.object(sync, "_get", side_effect=fake_get):
+                self.assertTrue(sync.pull_state(storage, lookback_hours=24))
+            markets = storage.get_markets()
+            self.assertEqual(len(markets), 1)
+            self.assertEqual(markets[0].id, "okx:spot:BTC-USDT")
+            self.assertTrue(markets[0].is_eligible)
+        finally:
+            storage.close()
 
 
 class EngineCloudGuardTests(unittest.TestCase):

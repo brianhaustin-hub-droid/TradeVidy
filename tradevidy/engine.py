@@ -28,8 +28,15 @@ from .alerts import TelegramAlerter
 from .charts import render_signal_chart
 from .config import Settings, parse_symbols, safe_platform_name
 from .consensus import compute_votes, decide, format_votes, score_votes
-from .data import TIMEFRAME_MS, DataError, fetch_ohlcv, timeframe_ms
+from .data import (
+    TIMEFRAME_MS,
+    DataError,
+    fetch_market_ohlcv,
+    latest_closed_timestamp,
+    timeframe_ms,
+)
 from .indicators import add_indicators, indicator_ready, last_two_rows
+from .markets import Market, MarketFilters, MarketRegistry
 from .models import AlertRecord, Signal, make_alert_id, utc_now_iso
 from .performance import evaluate_pending
 from .storage import Storage
@@ -57,6 +64,38 @@ def seconds_until_next_candle(timeframe: str, offset_seconds: int = 15) -> float
     return max(5.0, next_close - now)
 
 
+def checkpoint_key(market: Market) -> str:
+    """Key used in ``engine_checkpoints``.
+
+    Binance spot keeps the display symbol so existing checkpoints remain
+    valid. Every other market gets an exchange-qualified key.
+    """
+    if market.exchange == "binance" and market.market_type == "spot":
+        return market.symbol
+    return f"{market.exchange}:{market.market_type}:{market.instrument_id}"
+
+
+def legacy_market(symbol: str) -> Market:
+    parts = symbol.split("/", 1)
+    base = parts[0]
+    quote = parts[1] if len(parts) > 1 else "USDT"
+    return Market(
+        exchange="binance",
+        market_type="spot",
+        instrument_id=symbol.replace("/", ""),
+        base=base,
+        quote=quote,
+    )
+
+
+def candle_is_fresh(candles: Sequence, timeframe: str, now_ms: Optional[int] = None) -> bool:
+    """True only when the newest closed candle is the expected latest candle."""
+    if not candles:
+        return False
+    expected = latest_closed_timestamp(timeframe, now_ms)
+    return int(candles[-1].timestamp) == expected
+
+
 class Engine:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -76,6 +115,11 @@ class Engine:
         # Highest candle timestamp seen in this cycle; used by the dispatcher
         # to decide whether this hour is already covered.
         self._latest_candle_ts = 0
+        # Cross-exchange dedupe: one Telegram alert per symbol/candle/side.
+        self._alerted_keys: set = set()
+        # Every market known this cycle, used to build equivalence-checked
+        # fallbacks without a second discovery call.
+        self._all_markets: List[Market] = []
         # Unique per process. The platform prefix makes the audit log readable.
         self.owner = (
             f"{settings.platform}:{socket.gethostname()}:"
@@ -100,6 +144,27 @@ class Engine:
         """Return True when the signal can be checkpointed (sent/skipped)."""
         channel = "telegram"
         if self.storage.alert_exists(signal.id, channel):
+            self._alerted_keys.add(
+                (signal.symbol, signal.timeframe, signal.candle_ts, signal.signal)
+            )
+            return True
+
+        # One alert per symbol/candle/side even when the same pair is traded on
+        # several exchanges. Signals are still stored per exchange.
+        dedupe_key = (
+            signal.symbol,
+            signal.timeframe,
+            signal.candle_ts,
+            signal.signal,
+        )
+        if dedupe_key in self._alerted_keys:
+            logger.info(
+                "Alert already handled for %s %s %s; skipping %s",
+                signal.symbol,
+                signal.timeframe,
+                signal.signal,
+                signal.exchange,
+            )
             return True
 
         if not self.alerter.enabled:
@@ -113,12 +178,17 @@ class Engine:
             self.storage.save_alert(record)
             self.sync.sync_alert(record)
             logger.info("Telegram not configured; alert skipped for %s", signal.symbol)
+            self._alerted_keys.add(dedupe_key)
             return True
 
         chart = None
         try:
             candles = self.storage.get_recent_candles(
-                signal.symbol, signal.timeframe, limit=140
+                signal.symbol,
+                signal.timeframe,
+                limit=140,
+                exchange=signal.exchange,
+                instrument_id=signal.instrument_id,
             )
             chart = render_signal_chart(
                 candles,
@@ -130,7 +200,11 @@ class Engine:
         except Exception:  # noqa: BLE001 - a chart must never block an alert
             logger.exception("Could not render chart for %s", signal.symbol)
 
+        self._alerted_keys.add(dedupe_key)
         ok, error = self.alerter.send_signal(signal, chart=chart)
+        if not ok:
+            # Allow the next equivalent market (or the next cycle) to try.
+            self._alerted_keys.discard(dedupe_key)
         record = AlertRecord(
             id=make_alert_id(signal.id, channel),
             signal_id=signal.id,
@@ -149,31 +223,104 @@ class Engine:
             )
         return ok
 
-    def _process_symbol(self, symbol: str) -> Optional[Signal]:
+    def _market_filters(self) -> MarketFilters:
+        s = self.settings
+        return MarketFilters(
+            exchanges=s.market_exchanges,
+            market_types=s.market_types,
+            quotes=s.market_quotes,
+            min_quote_volume_24h=s.min_quote_volume_24h,
+            max_spread_bps=s.max_spread_bps,
+            max_markets=s.max_markets,
+        )
+
+    def _universe(self) -> List[Market]:
+        """Resolve the markets to process for this cycle."""
+        s = self.settings
+        if s.universe != "dynamic" or s.symbols_explicit:
+            markets = [legacy_market(symbol) for symbol in s.symbols]
+            self._all_markets = markets + [
+                Market(
+                    exchange=exchange,
+                    market_type="spot",
+                    instrument_id=f"{m.base}-{m.quote}",
+                    base=m.base,
+                    quote=m.quote,
+                )
+                for m in markets
+                for exchange in ("okx", "coinbase")
+            ]
+            return markets
+
+        registry = MarketRegistry(
+            self.storage,
+            self.sync,
+            timeout=s.request_timeout,
+            ttl_hours=s.registry_ttl_hours,
+            exchanges=s.market_exchanges,
+        )
+        selected = registry.eligible(self._market_filters())
+        # Keep every discovered market so a failed venue can fall back to an
+        # equivalent base+quote listing without a second discovery call.
+        self._all_markets = registry.refresh()
+        if not selected:
+            logger.warning(
+                "Dynamic universe is empty; falling back to the configured symbols"
+            )
+            fallback = [legacy_market(symbol) for symbol in s.symbols]
+            self._all_markets = fallback
+            return fallback
+        return selected
+
+    def _fallbacks_for(self, market: Market) -> List[Market]:
+        """Only same base+quote markets may stand in for each other."""
+        return [
+            m
+            for m in self._all_markets
+            if m.exchange != market.exchange
+            and m.market_type == market.market_type
+            and m.base.upper() == market.base.upper()
+            and m.quote.upper() == market.quote.upper()
+        ]
+
+    def _process_market(self, market: Market) -> Optional[Signal]:
         settings = self.settings
         timeframe = settings.timeframe
+        key = checkpoint_key(market)
+        label = f"{market.exchange}:{market.instrument_id}"
 
-        candles = fetch_ohlcv(
-            symbol=symbol,
+        candles = fetch_market_ohlcv(
+            market,
             timeframe=timeframe,
             limit=settings.history_limit,
+            timeout=settings.request_timeout,
+            fallbacks=self._fallbacks_for(market),
             base_url=settings.binance_base_url,
             fallback_url=settings.binance_fallback_url,
-            timeout=settings.request_timeout,
         )
         if len(candles) < settings.warmup:
             logger.warning(
                 "Skipping %s: only %d closed candles (warmup=%d)",
-                symbol,
+                label,
                 len(candles),
                 settings.warmup,
             )
             return None
 
+        # Never generate a signal from a stale or incomplete candle.
+        if settings.require_fresh_candle and not candle_is_fresh(candles, timeframe):
+            logger.warning(
+                "Skipping %s: newest closed candle %s is stale (expected %s)",
+                label,
+                candles[-1].timestamp if candles else "none",
+                latest_closed_timestamp(timeframe),
+            )
+            return None
+
         if settings.dry_run:
-            logger.info("DRY RUN: would persist %d candles for %s", len(candles), symbol)
+            logger.info("DRY RUN: would persist %d candles for %s", len(candles), label)
         else:
-            checkpoint = self.storage.get_checkpoint(symbol, timeframe)
+            checkpoint = self.storage.get_checkpoint(key, timeframe)
             self.storage.upsert_candles(candles)
             # First run backfills history; later runs only sync the recent tail
             # to keep Supabase free-tier write volume low.
@@ -183,17 +330,17 @@ class Engine:
         df = _frame(rows)
         df = add_indicators(df)
         if not indicator_ready(df):
-            logger.warning("Indicators not ready for %s yet", symbol)
+            logger.warning("Indicators not ready for %s yet", label)
             return None
 
         last, prev = last_two_rows(df)
         candle_ts = int(last["timestamp"])
         self._latest_candle_ts = max(self._latest_candle_ts, candle_ts)
-        checkpoint = self.storage.get_checkpoint(symbol, timeframe)
+        checkpoint = self.storage.get_checkpoint(key, timeframe)
         if checkpoint is not None and candle_ts <= checkpoint:
             logger.info(
                 "No new closed candle for %s %s (last_ts=%s)",
-                symbol,
+                label,
                 timeframe,
                 checkpoint,
             )
@@ -203,7 +350,7 @@ class Engine:
         score = score_votes(votes)
         decision = decide(votes, settings.consensus_mode)
         record = Signal.create(
-            symbol=symbol,
+            symbol=market.symbol,
             timeframe=timeframe,
             candle_ts=candle_ts,
             close=float(last["close"]),
@@ -211,12 +358,18 @@ class Engine:
             signal=decision,
             votes=votes,
             consensus_mode=settings.consensus_mode,
+            exchange=market.exchange,
+            market_type=market.market_type,
+            instrument_id=market.instrument_id,
+            base=market.base,
+            quote=market.quote,
         )
 
         logger.info(
-            "Decision %s %s %s score=%+d votes=[%s]",
+            "Decision %s %s %s %s score=%+d votes=[%s]",
             record.signal,
-            symbol,
+            market.symbol,
+            label,
             timeframe,
             score,
             format_votes(votes),
@@ -239,9 +392,13 @@ class Engine:
             can_checkpoint = self._alert(record)
 
         if can_checkpoint:
-            self.storage.set_checkpoint(symbol, timeframe, candle_ts)
-            self.sync.sync_checkpoint(symbol, timeframe, candle_ts)
+            self.storage.set_checkpoint(key, timeframe, candle_ts)
+            self.sync.sync_checkpoint(key, timeframe, candle_ts)
         return record
+
+    def _process_symbol(self, symbol: str) -> Optional[Signal]:
+        """Backward-compatible entry point for a single Binance spot pair."""
+        return self._process_market(legacy_market(symbol))
 
     def run_once(self) -> List[Signal]:
         """Run one cycle, using the distributed lock when in cloud mode."""
@@ -305,26 +462,30 @@ class Engine:
 
     def _run_cycle(self) -> List[Signal]:
         started = datetime.now(timezone.utc)
+        self._alerted_keys.clear()
+        self._latest_candle_ts = 0
+        markets = self._universe()
         logger.info(
-            "Cycle start %s | %d symbols | timeframe=%s | mode=%s | dry_run=%s",
+            "Cycle start %s | %d markets | timeframe=%s | mode=%s | dry_run=%s",
             started.isoformat(),
-            len(self.settings.symbols),
+            len(markets),
             self.settings.timeframe,
             self.settings.consensus_mode,
             self.settings.dry_run,
         )
 
         results: List[Signal] = []
-        for symbol in self.settings.symbols:
+        for market in markets:
+            label = f"{market.exchange}:{market.instrument_id}"
             try:
-                record = self._process_symbol(symbol)
+                record = self._process_market(market)
                 if record is not None:
                     results.append(record)
             except DataError as exc:
-                logger.warning("Data problem for %s: %s", symbol, exc)
-            except Exception:  # noqa: BLE001 - continue with other pairs
-                logger.exception("Unhandled error processing %s", symbol)
-            # Small pause between pairs; keeps public API usage gentle.
+                logger.warning("Data problem for %s: %s", label, exc)
+            except Exception:  # noqa: BLE001 - continue with other markets
+                logger.exception("Unhandled error processing %s", label)
+            # Small pause between markets; keeps public API usage gentle.
             time.sleep(0.35)
 
         if not self.settings.dry_run:
@@ -361,6 +522,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--symbols", help="comma-separated pairs, e.g. BTC/USDT,ETH/USDT")
     parser.add_argument("--timeframe", help="candle timeframe, e.g. 1h, 15m, 4h")
     parser.add_argument(
+        "--universe",
+        choices=["dynamic", "static"],
+        help="dynamic discovery (default) or a fixed --symbols list",
+    )
+    parser.add_argument(
+        "--max-markets",
+        type=int,
+        help="cap on eligible markets processed per cycle",
+    )
+    parser.add_argument(
         "--consensus-mode",
         choices=["four_of_five", "five_of_five", "pairwise_or"],
         help="consensus rule",
@@ -387,6 +558,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.symbols:
         updates["symbols"] = parse_symbols(args.symbols)
+        updates["symbols_explicit"] = True
+        if not args.universe:
+            updates["universe"] = "static"
+    if args.universe:
+        updates["universe"] = args.universe
+    if args.max_markets:
+        updates["max_markets"] = max(args.max_markets, 1)
     if args.timeframe:
         updates["timeframe"] = args.timeframe.lower()
     if args.consensus_mode:

@@ -9,9 +9,10 @@ import {
 } from "openalgo-charts";
 import "openalgo-charts/indicators";
 
-import { fetchBars, PROVIDER_LABEL, type Provider } from "../feed/marketFeed";
+import { fetchBars, instrumentFor, type Provider } from "../feed/marketFeed";
 import type { Interval } from "../lib/config";
 import { pctChange } from "../lib/format";
+import { EXCHANGE_LABEL, type MarketRow } from "../lib/markets";
 import type { SignalRow } from "../lib/supabase";
 
 export interface MarketStatus {
@@ -23,7 +24,7 @@ export interface MarketStatus {
 }
 
 interface Props {
-  symbol: string;
+  market: MarketRow;
   interval: Interval;
   signals: SignalRow[];
   onStatus: (status: MarketStatus) => void;
@@ -43,13 +44,24 @@ const theme = {
   wickDownColor: "#ef5350",
 };
 
-function buildMarkers(signals: SignalRow[], symbol: string, interval: string): SeriesMarker[] {
+function sameMarket(row: SignalRow, market: MarketRow): boolean {
+  if (row.symbol !== market.symbol) return false;
+  const exchange = row.exchange ?? "binance";
+  const instrument = row.instrument_id ?? row.symbol.replace("/", "");
+  return exchange === market.exchange && instrument === market.instrument_id;
+}
+
+function buildMarkers(
+  signals: SignalRow[],
+  market: MarketRow,
+  interval: string,
+): SeriesMarker[] {
   return signals
     .filter(
       (row) =>
-        row.symbol === symbol &&
         row.timeframe === interval &&
-        row.signal !== "NONE",
+        row.signal !== "NONE" &&
+        sameMarket(row, market),
     )
     .slice(0, 60)
     .map((row) => ({
@@ -62,7 +74,7 @@ function buildMarkers(signals: SignalRow[], symbol: string, interval: string): S
     }));
 }
 
-export function ChartPanel({ symbol, interval, signals, onStatus }: Props) {
+export function ChartPanel({ market, interval, signals, onStatus }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<Chart | null>(null);
   const candlesRef = useRef<SeriesApi | null>(null);
@@ -70,9 +82,11 @@ export function ChartPanel({ symbol, interval, signals, onStatus }: Props) {
   const markersRef = useRef<ReturnType<SeriesApi["createMarkers"]> | null>(null);
   const barsRef = useRef<Bar[]>([]);
   const signalsRef = useRef(signals);
+  const marketRef = useRef(market);
   const [error, setError] = useState<string | null>(null);
 
   signalsRef.current = signals;
+  marketRef.current = market;
 
   // Create the chart once. The library owns pan/zoom/resize from here.
   useEffect(() => {
@@ -122,7 +136,7 @@ export function ChartPanel({ symbol, interval, signals, onStatus }: Props) {
     };
   }, []);
 
-  // Load history when the instrument or timeframe changes.
+  // Load history when the market or timeframe changes.
   useEffect(() => {
     let cancelled = false;
 
@@ -137,7 +151,11 @@ export function ChartPanel({ symbol, interval, signals, onStatus }: Props) {
       setError(null);
 
       try {
-        const { bars, provider } = await fetchBars(symbol, interval, 700);
+        const { bars, provider } = await fetchBars(
+          instrumentFor(market),
+          interval,
+          700,
+        );
         if (cancelled) return;
 
         barsRef.current = bars;
@@ -150,7 +168,7 @@ export function ChartPanel({ symbol, interval, signals, onStatus }: Props) {
           })),
         );
         markersRef.current?.setMarkers(
-          buildMarkers(signalsRef.current, symbol, interval),
+          buildMarkers(signalsRef.current, marketRef.current, interval),
         );
         chartRef.current?.fitContent();
 
@@ -181,7 +199,7 @@ export function ChartPanel({ symbol, interval, signals, onStatus }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [symbol, interval, onStatus]);
+  }, [market.id, interval, onStatus]);
 
   // Refresh the forming candle without resetting the user's viewport.
   useEffect(() => {
@@ -189,7 +207,11 @@ export function ChartPanel({ symbol, interval, signals, onStatus }: Props) {
 
     const tick = async () => {
       try {
-        const { bars } = await fetchBars(symbol, interval, 3);
+        const { bars } = await fetchBars(
+          instrumentFor(marketRef.current),
+          interval,
+          3,
+        );
         if (cancelled || !bars.length) return;
 
         const last = bars[bars.length - 1];
@@ -217,12 +239,14 @@ export function ChartPanel({ symbol, interval, signals, onStatus }: Props) {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [symbol, interval, onStatus]);
+  }, [interval, onStatus]);
 
   // Signals arrive asynchronously; redraw the markers without reloading bars.
   useEffect(() => {
-    markersRef.current?.setMarkers(buildMarkers(signals, symbol, interval));
-  }, [signals, symbol, interval]);
+    markersRef.current?.setMarkers(
+      buildMarkers(signals, market, interval),
+    );
+  }, [signals, market, interval]);
 
   return (
     <div className="chart-wrap">
@@ -234,7 +258,8 @@ export function ChartPanel({ symbol, interval, signals, onStatus }: Props) {
         </div>
       ) : null}
       <div className="chart-source">
-        {PROVIDER_LABEL.binance} → mirror → Coinbase · UTC
+        {EXCHANGE_LABEL[market.exchange] ?? market.exchange} · equivalent
+        fallbacks only · UTC
       </div>
     </div>
   );

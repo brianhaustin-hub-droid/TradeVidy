@@ -53,7 +53,7 @@ class TelegramAlerter:
         return "\n".join(
             [
                 f"{emoji} TradeVidy · {signal.signal}",
-                f"📊 {signal.symbol} · {signal.timeframe}",
+                f"📊 {signal.symbol} · {signal.exchange.upper()} · {signal.timeframe}",
                 "",
                 f"🕯 Candle: {candle_time}",
                 f"💵 Close: {signal.close:,.6f}",

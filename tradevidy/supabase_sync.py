@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import requests
 
+from .markets import Market
 from .models import (
     AlertRecord,
     Candle,
@@ -44,6 +45,9 @@ class SupabaseSync:
         self.service_key = service_key or ""
         self.timeout = timeout
         self.batch_size = max(batch_size, 1)
+        # A deployment that has not run the latest migration should not log the
+        # same "table missing" warning for every batch.
+        self._missing_tables: set = set()
 
     @property
     def enabled(self) -> bool:
@@ -68,6 +72,8 @@ class SupabaseSync:
     ) -> bool:
         if not self.enabled or not rows:
             return True
+        if table in self._missing_tables:
+            return False
 
         endpoint = f"{self.url}/rest/v1/{table}"
         try:
@@ -79,6 +85,8 @@ class SupabaseSync:
                 timeout=self.timeout,
             )
             if response.status_code not in {200, 201, 204}:
+                if response.status_code == 404:
+                    self._missing_tables.add(table)
                 logger.warning(
                     "Supabase upsert failed for %s (%s): %s",
                     table,
@@ -94,6 +102,8 @@ class SupabaseSync:
     def _insert(self, table: str, rows: Sequence[Dict[str, Any]]) -> bool:
         if not self.enabled or not rows:
             return True
+        if table in self._missing_tables:
+            return False
         headers = self._headers()
         headers["Prefer"] = "return=minimal"
         try:
@@ -104,6 +114,8 @@ class SupabaseSync:
                 timeout=self.timeout,
             )
             if response.status_code not in {200, 201, 204}:
+                if response.status_code == 404:
+                    self._missing_tables.add(table)
                 logger.warning(
                     "Supabase insert failed for %s (%s): %s",
                     table,
@@ -123,6 +135,8 @@ class SupabaseSync:
     ) -> Optional[List[Dict[str, Any]]]:
         if not self.enabled:
             return None
+        if table in self._missing_tables:
+            return None
         try:
             response = requests.get(
                 f"{self.url}/rest/v1/{table}",
@@ -131,6 +145,8 @@ class SupabaseSync:
                 timeout=self.timeout,
             )
             if response.status_code not in {200, 206}:
+                if response.status_code == 404:
+                    self._missing_tables.add(table)
                 logger.warning(
                     "Supabase read failed for %s (%s): %s",
                     table,
@@ -182,7 +198,11 @@ class SupabaseSync:
         rows = [candle.to_dict() for candle in candles]
         for start in range(0, len(rows), self.batch_size):
             batch = rows[start : start + self.batch_size]
-            if not self._upsert("candles", batch, "symbol,timeframe,timestamp"):
+            if not self._upsert(
+                "candles",
+                batch,
+                "exchange,market_type,instrument_id,timeframe,timestamp",
+            ):
                 all_ok = False
         return all_ok
 
@@ -209,6 +229,16 @@ class SupabaseSync:
             [record.to_supabase_row()],
             "signal_id",
         )
+
+    def sync_markets(self, rows: Sequence[Dict[str, Any]]) -> bool:
+        if not rows:
+            return True
+        all_ok = True
+        for start in range(0, len(rows), self.batch_size):
+            batch = list(rows[start : start + self.batch_size])
+            if not self._upsert("markets", batch, "id"):
+                all_ok = False
+        return all_ok
 
     def sync_checkpoint(self, symbol: str, timeframe: str, last_ts: int) -> bool:
         return self._upsert(
@@ -363,15 +393,30 @@ class SupabaseSync:
                 int(row["last_ts"]),
             )
 
+        # Market metadata is a cache, not critical state: a missing table (an
+        # older deployment) must not abort the cycle.
+        market_rows = self._get(
+            "markets",
+            {
+                "select": "*",
+                "order": "quote_volume_24h.desc.nullslast",
+                "limit": "5000",
+            },
+        )
+        if market_rows:
+            try:
+                storage.upsert_markets(
+                    [Market.from_row(row) for row in market_rows]
+                )
+            except Exception:  # noqa: BLE001 - discovery can rebuild it
+                logger.exception("Could not hydrate the market registry cache")
+
         lookback_hours = max(int(lookback_hours), 24)
         since_ms = int((time.time() - lookback_hours * 3600) * 1000)
         signals = self._get(
             "signals",
             {
-                "select": (
-                    "id,symbol,timeframe,candle_ts,close,score,signal,votes,"
-                    "consensus_mode,created_at"
-                ),
+                "select": "*",
                 "candle_ts": f"gte.{since_ms}",
                 "order": "candle_ts.asc",
                 "limit": "5000",
@@ -383,10 +428,17 @@ class SupabaseSync:
             votes = row.get("votes") or {}
             if isinstance(votes, str):
                 votes = decode_votes(votes)
+            symbol = str(row["symbol"])
+            base = str(row.get("base") or "")
+            quote = str(row.get("quote") or "")
+            if not base or not quote:
+                parts = symbol.split("/", 1)
+                base = base or (parts[0] if parts else symbol)
+                quote = quote or (parts[1] if len(parts) > 1 else "")
             storage.save_signal(
                 Signal(
                     id=str(row["id"]),
-                    symbol=str(row["symbol"]),
+                    symbol=symbol,
                     timeframe=str(row["timeframe"]),
                     candle_ts=int(row["candle_ts"]),
                     close=float(row["close"]),
@@ -394,6 +446,13 @@ class SupabaseSync:
                     signal=str(row["signal"]),
                     votes={str(k): int(v) for k, v in votes.items()},
                     consensus_mode=str(row["consensus_mode"]),
+                    exchange=str(row.get("exchange") or "binance"),
+                    market_type=str(row.get("market_type") or "spot"),
+                    instrument_id=str(
+                        row.get("instrument_id") or symbol.replace("/", "")
+                    ),
+                    base=base,
+                    quote=quote,
                     created_at=str(row.get("created_at") or utc_now_iso()),
                 )
             )

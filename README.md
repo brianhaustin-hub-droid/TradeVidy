@@ -199,7 +199,9 @@ python -m tradevidy.engine --once --dry-run --log-level DEBUG
 Useful options:
 
 ```powershell
-python -m tradevidy.engine --once --symbols BTC/USDT,ETH/USDT,SOL/USDT
+python -m tradevidy.engine --once                      # dynamic universe (default)
+python -m tradevidy.engine --once --max-markets 20     # cap a cycle
+python -m tradevidy.engine --once --universe static --symbols BTC/USDT,ETH/USDT
 python -m tradevidy.engine --once --timeframe 15m
 python -m tradevidy.engine --once --consensus-mode five_of_five
 python -m tradevidy.engine --once --consensus-mode pairwise_or
@@ -262,9 +264,15 @@ TELEGRAM_CHAT_ID
 Optional repository **variables** (not secrets):
 
 ```
-TRADEVIDY_SYMBOLS=BTC/USDT,ETH/USDT,SOL/USDT,LINK/USDT,AVAX/USDT
+TRADEVIDY_UNIVERSE=dynamic
+TRADEVIDY_MAX_MARKETS=40
+TRADEVIDY_QUOTES=USDT,USDC,USD
+TRADEVIDY_EXCHANGES=binance,okx,coinbase
+TRADEVIDY_MIN_QUOTE_VOLUME=1000000
 TRADEVIDY_TIMEFRAME=1h
 TRADEVIDY_CONSENSUS_MODE=four_of_five
+# Set this only to pin a static list and disable discovery:
+# TRADEVIDY_SYMBOLS=BTC/USDT,ETH/USDT,SOL/USDT,LINK/USDT,AVAX/USDT
 ```
 
 Never put the service/secret key in a Cloudflare Pages build or frontend.

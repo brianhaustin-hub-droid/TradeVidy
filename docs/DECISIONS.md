@@ -4,6 +4,27 @@ Short, dated notes on choices that are expensive to reverse. Newest first.
 
 ---
 
+## ADR-007 — A market is `(exchange, market_type, instrument_id)`
+
+**Date:** 2026-12-05
+**Status:** accepted
+
+The engine discovers eligible spot markets on Binance, OKX and Coinbase instead
+of pinning five pairs. A display symbol is not an identity: the same `BTC/USDT`
+on two exchanges is two markets, and `BTC/USD` is not an equivalent fallback for
+`BTC/USDT`.
+
+**Why:** a fixed list hides newly listed markets, keeps dead pairs alive, and
+silently merges different order books. Exchange-specific instrument ids keep
+candles, signals, checkpoints and performance attributable.
+
+**Consequence:** every candle and signal row carries exchange identity. A
+fallback is allowed only when base and quote match exactly. Binance spot keeps
+the legacy signal hash and checkpoint key so historical records and alert
+deduplication continue to work.
+
+---
+
 ## ADR-006 — Monorepo, not four forks
 
 **Date:** 2026-12-05

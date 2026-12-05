@@ -51,7 +51,12 @@ jobs:
           TRADEVIDY_CLOUD: "true"
           TRADEVIDY_PLATFORM: github-watchdog
           TRADEVIDY_DB_PATH: ":memory:"
-          TRADEVIDY_SYMBOLS: ${{ vars.TRADEVIDY_SYMBOLS || 'BTC/USDT,ETH/USDT,SOL/USDT,LINK/USDT,AVAX/USDT' }}
+          TRADEVIDY_UNIVERSE: ${{ vars.TRADEVIDY_UNIVERSE || 'dynamic' }}
+          TRADEVIDY_MAX_MARKETS: ${{ vars.TRADEVIDY_MAX_MARKETS || '40' }}
+          TRADEVIDY_QUOTES: ${{ vars.TRADEVIDY_QUOTES || 'USDT,USDC,USD' }}
+          TRADEVIDY_EXCHANGES: ${{ vars.TRADEVIDY_EXCHANGES || 'binance,okx,coinbase' }}
+          TRADEVIDY_MIN_QUOTE_VOLUME: ${{ vars.TRADEVIDY_MIN_QUOTE_VOLUME || '1000000' }}
+          TRADEVIDY_SYMBOLS: ${{ vars.TRADEVIDY_SYMBOLS }}
           TRADEVIDY_TIMEFRAME: ${{ vars.TRADEVIDY_TIMEFRAME || '1h' }}
           TRADEVIDY_CONSENSUS_MODE: ${{ vars.TRADEVIDY_CONSENSUS_MODE || 'four_of_five' }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

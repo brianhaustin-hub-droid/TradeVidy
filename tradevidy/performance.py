@@ -35,6 +35,8 @@ def evaluate_pending(
                 timeframe=row["timeframe"],
                 timestamp=int(row["candle_ts"]),
                 limit=horizon,
+                exchange=row.get("exchange"),
+                instrument_id=row.get("instrument_id"),
             )
             if len(future) < horizon:
                 continue

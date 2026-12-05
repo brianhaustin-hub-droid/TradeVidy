@@ -20,6 +20,11 @@ export interface SignalRow {
   signal: SignalSide;
   votes: Record<string, number>;
   consensus_mode: string;
+  exchange?: string;
+  market_type?: string;
+  instrument_id?: string;
+  base?: string;
+  quote?: string;
   created_at: string;
 }
 
@@ -32,7 +37,10 @@ export interface PerformanceRow {
   evaluated_at: string;
 }
 
-async function select<T>(table: string, query: string): Promise<T[]> {
+export async function selectRows<T>(
+  table: string,
+  query: string,
+): Promise<T[]> {
   if (!signalsEnabled) return [];
 
   const response = await fetch(`${SUPABASE_URL}/rest/v1/${table}?${query}`, {
@@ -50,15 +58,33 @@ async function select<T>(table: string, query: string): Promise<T[]> {
   return (await response.json()) as T[];
 }
 
-export function fetchSignals(timeframe: string): Promise<SignalRow[]> {
-  const query = new URLSearchParams({
-    select:
-      "id,symbol,timeframe,candle_ts,close,score,signal,votes,consensus_mode,created_at",
+function select<T>(table: string, query: string): Promise<T[]> {
+  return selectRows<T>(table, query);
+}
+
+const SIGNAL_COLUMNS =
+  "id,symbol,timeframe,candle_ts,close,score,signal,votes,consensus_mode,exchange,market_type,instrument_id,base,quote,created_at";
+const LEGACY_SIGNAL_COLUMNS =
+  "id,symbol,timeframe,candle_ts,close,score,signal,votes,consensus_mode,created_at";
+
+export async function fetchSignals(timeframe: string): Promise<SignalRow[]> {
+  const base = {
     timeframe: `eq.${timeframe}`,
     order: "candle_ts.desc",
-    limit: "300",
-  });
-  return select<SignalRow>("signals", query.toString());
+    limit: "1000",
+  };
+  const query = new URLSearchParams({ select: SIGNAL_COLUMNS, ...base });
+  try {
+    return await select<SignalRow>("signals", query.toString());
+  } catch {
+    // A deployment that has not run sql/004_markets.sql yet still renders:
+    // legacy rows are attributed to Binance spot by the caller.
+    const legacy = new URLSearchParams({
+      select: LEGACY_SIGNAL_COLUMNS,
+      ...base,
+    });
+    return select<SignalRow>("signals", legacy.toString());
+  }
 }
 
 export function fetchPerformance(): Promise<PerformanceRow[]> {

@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FILES = [
     ROOT / "sql" / "001_init.sql",
     ROOT / "sql" / "002_cloud.sql",
+    ROOT / "sql" / "004_markets.sql",
 ]
 
 

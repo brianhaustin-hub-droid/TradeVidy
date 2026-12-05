@@ -69,7 +69,7 @@ class StorageTests(unittest.TestCase):
     def test_counts(self) -> None:
         self.assertEqual(
             self.storage.counts(),
-            {"candles": 0, "signals": 0, "alerts": 0, "performance": 0},
+            {"candles": 0, "signals": 0, "alerts": 0, "performance": 0, "markets": 0},
         )
 
 

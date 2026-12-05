@@ -18,6 +18,14 @@ export function formatPct(value: number | null): string {
   return `${sign}${value.toFixed(2)}%`;
 }
 
+export function formatVolume(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "—";
+  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)}B`;
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
+  return value.toFixed(0);
+}
+
 export function formatClock(ms: number): string {
   return new Date(ms).toLocaleTimeString("en-GB", {
     hour: "2-digit",

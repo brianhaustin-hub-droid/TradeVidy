@@ -87,11 +87,34 @@ which forbids selling a product built substantially on it). See
 
 ## 4. Data contract
 
+### Market identity
+
+A display symbol is not an identity. `BTC/USDT` on Binance and OKX are two
+different markets, and Coinbase `BTC/USD` is not a fallback for `BTC/USDT`.
+Every candle and signal row therefore carries:
+
+```
+exchange, market_type, instrument_id, base, quote
+```
+
+The primary key is `(exchange, market_type, instrument_id, timeframe, timestamp)`
+and the signal uniqueness rule is
+`(exchange, market_type, instrument_id, timeframe, candle_ts, consensus_mode)`.
+Binance spot keeps the legacy signal hash and checkpoint key so historical rows
+and deduplication remain valid.
+
+`public.markets` is the discovered registry. The engine refreshes it at most
+every `TRADEVIDY_REGISTRY_TTL_HOURS` (default 6), caches it in SQLite and syncs
+it to Postgres. Markets missing from a successful discovery are marked
+`delisted`; they are never deleted. Only active, liquid, non-leveraged spot
+markets with a configured quote are eligible for signals.
+
 ### Bars
 
 The chart expects UTC **seconds**, ascending. Binance returns milliseconds;
 Coinbase returns seconds, newest first. The adapter normalises both and
-aggregates 4h from 1h on Coinbase, which has no native 4h bucket.
+aggregates 4h from 1h on Coinbase, which has no native 4h bucket. OKX returns
+newest-first rows and is paginated; only `confirm == "1"` bars are kept.
 
 ### Signals
 
@@ -100,7 +123,7 @@ aggregates 4h from 1h on Coinbase, which has no native 4h bucket.
 ```
 id, symbol, timeframe, candle_ts (ms), close, score (-5..5),
 signal ('LONG'|'SHORT'|'NONE'), votes {rsi,stochrsi,macd,bollinger,obv},
-consensus_mode, created_at
+consensus_mode, exchange, market_type, instrument_id, base, quote, created_at
 ```
 
 Markers are placed at `candle_ts / 1000`, which is the bar's open time, so a
@@ -117,7 +140,9 @@ losses included. There is no filtered "win rate" anywhere in the UI.
 | Failure | Effect | Recovery |
 |---|---|---|
 | Binance 451 / geo-block | adapter falls back to `data-api.binance.vision` | automatic |
-| Both Binance hosts down | adapter falls back to Coinbase | automatic |
+| Both Binance hosts down | adapter falls back to OKX/Coinbase when base+quote match | automatic |
+| OKX or Coinbase down | that market is skipped; other markets still run | next cycle |
+| Newest candle stale | market is skipped without advancing its checkpoint | next cycle |
 | Supabase read fails | chart keeps working, banner shows the error | retry every 60 s |
 | Engine misses a run | watchdog dispatches a run | automatic |
 | Duplicate trigger | Postgres lock + alert uniqueness | deduplicated |

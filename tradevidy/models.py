@@ -18,9 +18,23 @@ def make_signal_id(
     timeframe: str,
     candle_ts: int,
     consensus_mode: str,
+    exchange: str = "binance",
+    market_type: str = "spot",
+    instrument_id: str = "",
 ) -> str:
-    """Deterministic ID so repeated engine runs do not duplicate signals."""
-    raw = f"{symbol}|{timeframe}|{candle_ts}|{consensus_mode}"
+    """Deterministic ID so repeated engine runs do not duplicate signals.
+
+    Binance spot keeps the original hash so historical rows and their
+    checkpoints remain valid. Every other market includes its identity so the
+    same display symbol on two exchanges cannot collide.
+    """
+    if exchange in {"", "binance"} and market_type in {"", "spot"}:
+        raw = f"{symbol}|{timeframe}|{candle_ts}|{consensus_mode}"
+    else:
+        raw = (
+            f"{exchange}|{market_type}|{instrument_id or symbol}|"
+            f"{timeframe}|{candle_ts}|{consensus_mode}"
+        )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
@@ -40,6 +54,9 @@ class Candle:
     close: float
     volume: float
     quote_volume: Optional[float] = None
+    exchange: str = "binance"
+    market_type: str = "spot"
+    instrument_id: str = ""
     source: str = "binance"
     fetched_at: str = field(default_factory=utc_now_iso)
 
@@ -54,6 +71,9 @@ class Candle:
             "close": self.close,
             "volume": self.volume,
             "quote_volume": self.quote_volume,
+            "exchange": self.exchange,
+            "market_type": self.market_type,
+            "instrument_id": self.instrument_id,
             "is_closed": True,
             "source": self.source,
             "fetched_at": self.fetched_at,
@@ -71,6 +91,11 @@ class Signal:
     signal: str
     votes: Dict[str, int]
     consensus_mode: str
+    exchange: str = "binance"
+    market_type: str = "spot"
+    instrument_id: str = ""
+    base: str = ""
+    quote: str = ""
     created_at: str = field(default_factory=utc_now_iso)
 
     @property
@@ -88,9 +113,26 @@ class Signal:
         signal: str,
         votes: Dict[str, int],
         consensus_mode: str,
+        exchange: str = "binance",
+        market_type: str = "spot",
+        instrument_id: str = "",
+        base: str = "",
+        quote: str = "",
     ) -> "Signal":
+        if not base or not quote:
+            parts = symbol.split("/", 1)
+            base = base or (parts[0] if parts else symbol)
+            quote = quote or (parts[1] if len(parts) > 1 else "")
         return cls(
-            id=make_signal_id(symbol, timeframe, candle_ts, consensus_mode),
+            id=make_signal_id(
+                symbol,
+                timeframe,
+                candle_ts,
+                consensus_mode,
+                exchange=exchange,
+                market_type=market_type,
+                instrument_id=instrument_id,
+            ),
             symbol=symbol,
             timeframe=timeframe,
             candle_ts=candle_ts,
@@ -99,6 +141,11 @@ class Signal:
             signal=signal,
             votes=dict(votes),
             consensus_mode=consensus_mode,
+            exchange=exchange,
+            market_type=market_type,
+            instrument_id=instrument_id or symbol.replace("/", ""),
+            base=base,
+            quote=quote,
         )
 
     def to_supabase_row(self) -> Dict[str, Any]:
@@ -112,6 +159,11 @@ class Signal:
             "signal": self.signal,
             "votes": self.votes,
             "consensus_mode": self.consensus_mode,
+            "exchange": self.exchange,
+            "market_type": self.market_type,
+            "instrument_id": self.instrument_id,
+            "base": self.base,
+            "quote": self.quote,
             "created_at": self.created_at,
         }
 
